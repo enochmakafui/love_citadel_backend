@@ -1,0 +1,492 @@
+// Every table lives in the `app` Postgres schema, not `public`, so a hosted
+// Postgres that exposes `public` through an auto-generated REST API (Supabase)
+// never exposes members, finance or prayer requests.
+//
+// Enum values are written in capitals because the frontend sends and shows
+// them as-is ('PASTOR', 'FULL_MEMBER'...).
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  // Emit "./x.js" imports so the generated files compile like the rest of src under NodeNext.
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["app"]
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+// The six internal roles (PRD section 3). Visitors have no account.
+enum StaffRole {
+  PASTOR
+  SECRETARY
+  TREASURER
+  MEDIA_HEAD
+  DEPARTMENT_LEADER
+  SYSTEM_ADMIN
+
+  @@map("staff_role")
+  @@schema("app")
+}
+
+enum MembershipCategory {
+  FULL_MEMBER
+  NEW_CONVERT
+  INACTIVE
+
+  @@map("membership_category")
+  @@schema("app")
+}
+
+enum Gender {
+  MALE
+  FEMALE
+
+  @@map("gender")
+  @@schema("app")
+}
+
+enum MaritalStatus {
+  SINGLE
+  MARRIED
+  WIDOWED
+  DIVORCED
+
+  @@map("marital_status")
+  @@schema("app")
+}
+
+enum FinanceEntryKind {
+  INCOME
+  EXPENSE
+
+  @@map("finance_entry_kind")
+  @@schema("app")
+}
+
+// Sermons are links to these platforms only, never uploaded video (PRD 4.1.5).
+enum SermonPlatform {
+  YOUTUBE
+  FACEBOOK
+
+  @@map("sermon_platform")
+  @@schema("app")
+}
+
+enum AuditAction {
+  SIGNED_IN
+  USER_CREATED
+  USER_ROLE_CHANGED
+  USER_ACTIVATED
+  USER_DEACTIVATED
+  PASSWORD_SET
+  MEMBER_REGISTERED
+  MEMBER_UPDATED
+  DEPARTMENT_CREATED
+  DEPARTMENT_UPDATED
+  ATTENDANCE_RECORDED
+  ATTENDANCE_CORRECTED
+  MEMBERS_IMPORTED
+  EVENT_CREATED
+  EVENT_UPDATED
+  EVENT_DELETED
+  ANNOUNCEMENT_CREATED
+  ANNOUNCEMENT_UPDATED
+  ANNOUNCEMENT_DELETED
+  FINANCE_ENTRY_RECORDED
+  FINANCE_ENTRY_REVERSED
+  SERMON_CREATED
+  SERMON_UPDATED
+  SERMON_DELETED
+  GALLERY_PHOTO_UPLOADED
+  GALLERY_PHOTO_UPDATED
+  GALLERY_PHOTO_DELETED
+  PRAYER_REQUEST_MARKED_READ
+
+  @@map("audit_action")
+  @@schema("app")
+}
+
+// ---------------------------------------------------------------------------
+// Staff accounts and sessions
+// ---------------------------------------------------------------------------
+
+// A staff account. There is no public registration: only the Pastor and the
+// System Admin create accounts (PRD 5.2). Accounts are deactivated, never deleted.
+model User {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  fullName         String    @map("full_name")
+  // Stored lowercase, so sign-in ignores case.
+  email            String    @unique
+  role             StaffRole
+  // Permissions granted one by one on top of the role (e.g. finance for a System Admin).
+  extraPermissions String[]  @default([]) @map("extra_permissions")
+  // scrypt hash. Null until the person sets a password from their emailed link.
+  passwordHash     String?   @map("password_hash")
+  isActive         Boolean   @default(true) @map("is_active")
+  // The member record of this person. A Department Leader sees only the
+  // departments this member leads.
+  memberId         String?   @unique @map("member_id") @db.Uuid
+  lastSignInAt     DateTime? @map("last_sign_in_at") @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  member                Member?                @relation("UserMember", fields: [memberId], references: [id], onDelete: SetNull)
+  sessions              Session[]
+  passwordSetupTokens   PasswordSetupToken[]
+  auditLogEntries       AuditLogEntry[]
+  memberHistoryEntries  MemberHistoryEntry[]
+  attendanceRecords     AttendanceRecord[]
+  attendanceCorrections AttendanceCorrection[]
+  financeEntries        FinanceEntry[]
+  events                Event[]
+  announcements         Announcement[]
+  galleryPhotos         GalleryPhoto[]
+
+  @@map("users")
+  @@schema("app")
+}
+
+model Session {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  userId           String    @map("user_id") @db.Uuid
+  expiresAt        DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt        DateTime? @map("revoked_at") @db.Timestamptz(3)
+  // SHA-256 of the secret in the httpOnly "stay signed in" cookie. Replaced on
+  // every refresh, so a copied cookie stops working once the real one is used.
+  refreshTokenHash String?   @unique @map("refresh_token_hash")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+  @@schema("app")
+}
+
+// One-time link a new staff member uses to choose their password. Only the
+// SHA-256 of the token is stored.
+model PasswordSetupToken {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_setup_tokens")
+  @@schema("app")
+}
+
+// Append-only (a trigger refuses UPDATE and DELETE). Written in the same
+// transaction as the change it records.
+model AuditLogEntry {
+  id         String      @id @default(uuid(7)) @db.Uuid
+  actorId    String?     @map("actor_id") @db.Uuid
+  action     AuditAction
+  entityType String      @map("entity_type")
+  entityId   String      @map("entity_id") @db.Uuid
+  details    Json        @default("{}")
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_log_entries")
+  @@schema("app")
+}
+
+// ---------------------------------------------------------------------------
+// Members and departments
+// ---------------------------------------------------------------------------
+
+// Members have no account: the Secretary registers them (PRD 5.3).
+model Member {
+  id                    String             @id @default(uuid(7)) @db.Uuid
+  fullName              String             @map("full_name")
+  gender                Gender
+  dateOfBirth           DateTime?          @map("date_of_birth") @db.Date
+  // E.164, '+233...' by default.
+  phone                 String?
+  email                 String?
+  address               String?
+  occupation            String?
+  maritalStatus         MaritalStatus?     @map("marital_status")
+  dateJoined            DateTime           @map("date_joined") @db.Date
+  emergencyContactName  String?            @map("emergency_contact_name")
+  emergencyContactPhone String?            @map("emergency_contact_phone")
+  category              MembershipCategory @default(NEW_CONVERT)
+  // Public URL of the photo in cloud object storage.
+  photoUrl              String?            @map("photo_url")
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  departments    MemberDepartment[]
+  history        MemberHistoryEntry[]
+  ledDepartments Department[]         @relation("DepartmentLeader")
+  user           User?                @relation("UserMember")
+
+  @@index([fullName])
+  @@index([category])
+  @@map("members")
+  @@schema("app")
+}
+
+model Department {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  name           String   @unique
+  description    String   @default("")
+  // The leader is one of the department's own members.
+  leaderMemberId String?  @map("leader_member_id") @db.Uuid
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  leader  Member?            @relation("DepartmentLeader", fields: [leaderMemberId], references: [id], onDelete: SetNull)
+  members MemberDepartment[]
+
+  @@index([leaderMemberId])
+  @@map("departments")
+  @@schema("app")
+}
+
+model MemberDepartment {
+  memberId     String @map("member_id") @db.Uuid
+  departmentId String @map("department_id") @db.Uuid
+
+  member     Member     @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  @@id([memberId, departmentId])
+  @@index([departmentId])
+  @@map("member_departments")
+  @@schema("app")
+}
+
+// One kept change to a member record (PRD 5.3.4).
+model MemberHistoryEntry {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  memberId    String   @map("member_id") @db.Uuid
+  field       String
+  oldValue    String?  @map("old_value")
+  newValue    String?  @map("new_value")
+  changedById String   @map("changed_by_id") @db.Uuid
+  changedAt   DateTime @default(now()) @map("changed_at") @db.Timestamptz(3)
+
+  member    Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  changedBy User   @relation(fields: [changedById], references: [id])
+
+  @@index([memberId, changedAt])
+  @@map("member_history_entries")
+  @@schema("app")
+}
+
+// ---------------------------------------------------------------------------
+// Attendance: aggregate head counts only, never per member (PRD 5.4)
+// ---------------------------------------------------------------------------
+
+model AttendanceRecord {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  serviceName       String    @map("service_name")
+  serviceDate       DateTime  @map("service_date") @db.Date
+  total             Int
+  // A subset of total, never added to it (checked by the database).
+  firstTimeVisitors Int       @map("first_time_visitors")
+  notes             String?
+  recordedById      String    @map("recorded_by_id") @db.Uuid
+  correctedAt       DateTime? @map("corrected_at") @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  recordedBy  User                   @relation(fields: [recordedById], references: [id])
+  corrections AttendanceCorrection[]
+
+  // One record per service and date.
+  @@unique([serviceName, serviceDate])
+  @@index([serviceDate])
+  @@map("attendance_records")
+  @@schema("app")
+}
+
+// The figures as they were before a correction, with the reason given.
+model AttendanceCorrection {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  attendanceRecordId String   @map("attendance_record_id") @db.Uuid
+  reason             String
+  previousFigures    Json     @map("previous_figures")
+  correctedById      String   @map("corrected_by_id") @db.Uuid
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  attendanceRecord AttendanceRecord @relation(fields: [attendanceRecordId], references: [id], onDelete: Cascade)
+  correctedBy      User             @relation(fields: [correctedById], references: [id])
+
+  @@index([attendanceRecordId])
+  @@map("attendance_corrections")
+  @@schema("app")
+}
+
+// ---------------------------------------------------------------------------
+// Finance (PRD 5.6): no approval step and no permanent delete. A correction is
+// a new entry that reverses the original, which stays.
+// ---------------------------------------------------------------------------
+
+model FinanceCategory {
+  id       String           @id @default(uuid(7)) @db.Uuid
+  name     String
+  kind     FinanceEntryKind
+  isActive Boolean          @default(true) @map("is_active")
+
+  entries FinanceEntry[]
+
+  @@unique([kind, name])
+  @@map("finance_categories")
+  @@schema("app")
+}
+
+// Append-only (a trigger refuses UPDATE and DELETE).
+model FinanceEntry {
+  id              String           @id @default(uuid(7)) @db.Uuid
+  kind            FinanceEntryKind
+  categoryId      String           @map("category_id") @db.Uuid
+  // Ghana cedis as whole pesewas. Positive; a reversal points at the entry it cancels.
+  amountPesewas   Int              @map("amount_pesewas")
+  entryDate       DateTime         @map("entry_date") @db.Date
+  description     String           @default("")
+  receiptUrl      String?          @map("receipt_url")
+  reversesEntryId String?          @unique @map("reverses_entry_id") @db.Uuid
+  recordedById    String           @map("recorded_by_id") @db.Uuid
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  category      FinanceCategory @relation(fields: [categoryId], references: [id])
+  reversesEntry FinanceEntry?   @relation("Reversal", fields: [reversesEntryId], references: [id], onDelete: Restrict)
+  reversedBy    FinanceEntry?   @relation("Reversal")
+  recordedBy    User            @relation(fields: [recordedById], references: [id])
+
+  @@index([entryDate])
+  @@map("finance_entries")
+  @@schema("app")
+}
+
+// ---------------------------------------------------------------------------
+// Website content
+// ---------------------------------------------------------------------------
+
+model Event {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  title       String
+  description String    @default("")
+  category    String?
+  startDate   DateTime  @map("start_date") @db.Date
+  endDate     DateTime? @map("end_date") @db.Date
+  // 'HH:mm', Africa/Accra.
+  startTime   String?   @map("start_time")
+  endTime     String?   @map("end_time")
+  venue       String
+  imageUrl    String?   @map("image_url")
+  isPublished Boolean   @default(false) @map("is_published")
+  createdById String    @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  createdBy User @relation(fields: [createdById], references: [id])
+
+  @@index([isPublished, startDate])
+  @@map("events")
+  @@schema("app")
+}
+
+model Announcement {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  title       String
+  content     String
+  imageUrl    String?   @map("image_url")
+  // Internal announcements are never shown on the public website.
+  isPublic    Boolean   @default(false) @map("is_public")
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
+  createdById String    @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  createdBy User @relation(fields: [createdById], references: [id])
+
+  @@index([isPublic, publishedAt])
+  @@map("announcements")
+  @@schema("app")
+}
+
+model Sermon {
+  id           String         @id @default(uuid(7)) @db.Uuid
+  title        String
+  preacher     String?
+  preachedOn   DateTime       @map("preached_on") @db.Date
+  platform     SermonPlatform
+  url          String
+  isLivestream Boolean        @default(false) @map("is_livestream")
+  isPublished  Boolean        @default(false) @map("is_published")
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([isPublished, preachedOn])
+  @@map("sermons")
+  @@schema("app")
+}
+
+// Photos only (PRD 4.1.8). The files live in cloud object storage.
+model GalleryPhoto {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  imageUrl     String   @map("image_url")
+  thumbnailUrl String?  @map("thumbnail_url")
+  caption      String?
+  album        String?
+  isPublished  Boolean  @default(false) @map("is_published")
+  uploadedById String   @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  uploadedBy User @relation(fields: [uploadedById], references: [id])
+
+  @@index([isPublished, createdAt])
+  @@map("gallery_photos")
+  @@schema("app")
+}
+
+// ---------------------------------------------------------------------------
+// From the public website
+// ---------------------------------------------------------------------------
+
+// Private by default (PRD 4.1.7). An anonymous request keeps no name or contact.
+model PrayerRequest {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  name        String?
+  contact     String?
+  request     String
+  isAnonymous Boolean   @map("is_anonymous")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  readAt      DateTime? @map("read_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("prayer_requests")
+  @@schema("app")
+}
+
+model ContactMessage {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  name      String
+  email     String?
+  phone     String?
+  subject   String
+  message   String
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  readAt    DateTime? @map("read_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("contact_messages")
+  @@schema("app")
+}

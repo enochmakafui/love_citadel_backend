@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: love_citadel
+      POSTGRES_PASSWORD: love_citadel_local_only
+      POSTGRES_DB: love_citadel_dev
+    ports:
+      - '54330:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/create-test-database.sql:/docker-entrypoint-initdb.d/create-test-database.sql:ro
+
+volumes:
+  postgres-data:

@@ -1,0 +1,43 @@
+import type { User } from '../../generated/prisma/client.js';
+import type { StaffRole } from '../../generated/prisma/enums.js';
+import { isPermission, type Permission } from './permissions.js';
+
+/** The signed-in person, as the frontend's AuthUser (src/types/auth.ts). */
+export type AuthUser = {
+  id: string;
+  fullName: string;
+  email: string;
+  role: StaffRole;
+  extraPermissions: Permission[];
+};
+
+export function toAuthUser(user: User): AuthUser {
+  return {
+    id: user.id,
+    fullName: user.fullName,
+    email: user.email,
+    role: user.role,
+    extraPermissions: user.extraPermissions.filter(isPermission),
+  };
+}
+
+/** A staff account in the Users & roles list, as the frontend's StaffUser (src/types/users.ts). */
+export type StaffUserSummary = {
+  id: string;
+  fullName: string;
+  email: string;
+  role: StaffRole;
+  active: boolean;
+  lastSignInAt: string | null;
+};
+
+export function toStaffUserSummary(user: User): StaffUserSummary {
+  return {
+    id: user.id,
+    fullName: user.fullName,
+    email: user.email,
+    role: user.role,
+    active: user.isActive,
+    lastSignInAt: user.lastSignInAt?.toISOString() ?? null,
+  };
+}
