@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { AuditAction } from '../../generated/prisma/enums.js';
 import { AppError } from '../../http/errors.js';
-import { idParamsSchema, optionalText, storedFileUrlSchema } from '../../http/input-schemas.js';
+import { driveImageLinkSchema, idParamsSchema, optionalText } from '../../http/input-schemas.js';
 import { parseRequestInput } from '../../http/validation.js';
 import {
   calendarDateSchema,
@@ -13,7 +13,6 @@ import {
   toCalendarDate,
 } from '../../lib/calendar-date.js';
 import type { Database } from '../../lib/database.js';
-import type { FileStorage } from '../../lib/file-storage.js';
 import { recordAuditEntry } from '../audit/audit-log.js';
 import { getAuthentication, requirePermission } from '../auth/authentication.js';
 
@@ -27,7 +26,7 @@ const eventInputSchema = z
     startTime: timeOfDaySchema.nullable(),
     endTime: timeOfDaySchema.nullable(),
     venue: z.string().trim().min(2).max(150),
-    imageUrl: storedFileUrlSchema,
+    imageUrl: driveImageLinkSchema,
     isPublished: z.boolean(),
   })
   .refine((input) => input.endDate === null || input.endDate >= input.startDate, {
@@ -86,7 +85,6 @@ const EVENT_NOT_FOUND = 'This event no longer exists.';
 type EventsRouterDependencies = {
   database: Database;
   authenticate: RequestHandler;
-  fileStorage: FileStorage;
 };
 
 /**
@@ -94,7 +92,7 @@ type EventsRouterDependencies = {
  * draft (not published) never reaches the public website.
  */
 export function createEventsRouter(dependencies: EventsRouterDependencies): Router {
-  const { database, authenticate, fileStorage } = dependencies;
+  const { database, authenticate } = dependencies;
   const router = Router();
   const canManageEvents = [authenticate, requirePermission('events.manage')];
 
@@ -130,7 +128,7 @@ export function createEventsRouter(dependencies: EventsRouterDependencies): Rout
     const actorId = getAuthentication(request).userId;
     const { id } = parseRequestInput(idParamsSchema, request.params);
     const input = parseRequestInput(eventInputSchema, request.body);
-    const { event, replacedImageUrl } = await database.$transaction(async (transaction) => {
+    const event = await database.$transaction(async (transaction) => {
       const existing = await transaction.event.findUnique({ where: { id } });
       if (existing === null) {
         throw new AppError('not_found', EVENT_NOT_FOUND);
@@ -147,21 +145,15 @@ export function createEventsRouter(dependencies: EventsRouterDependencies): Rout
         entityId: id,
         details: { title: updated.title, isPublished: updated.isPublished },
       });
-      return {
-        event: updated,
-        replacedImageUrl: existing.imageUrl === updated.imageUrl ? null : existing.imageUrl,
-      };
+      return updated;
     });
-    if (replacedImageUrl !== null) {
-      await fileStorage.remove(replacedImageUrl);
-    }
     response.json(toEventResponse(event));
   });
 
   router.delete('/events/:id', ...canManageEvents, async (request, response) => {
     const actorId = getAuthentication(request).userId;
     const { id } = parseRequestInput(idParamsSchema, request.params);
-    const removed = await database.$transaction(async (transaction) => {
+    await database.$transaction(async (transaction) => {
       const existing = await transaction.event.findUnique({ where: { id } });
       if (existing === null) {
         throw new AppError('not_found', EVENT_NOT_FOUND);
@@ -174,11 +166,7 @@ export function createEventsRouter(dependencies: EventsRouterDependencies): Rout
         entityId: id,
         details: { title: existing.title },
       });
-      return existing;
     });
-    if (removed.imageUrl !== null) {
-      await fileStorage.remove(removed.imageUrl);
-    }
     response.status(204).end();
   });
 

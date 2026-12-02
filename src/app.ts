@@ -6,7 +6,6 @@ import type { Logger } from 'pino';
 import type { Environment } from './config/environment.js';
 import { createErrorHandler, notFoundHandler } from './http/middleware/error-handler.js';
 import type { Database } from './lib/database.js';
-import { FILES_URL_PREFIX, type FileStorage } from './lib/file-storage.js';
 import { createAnnouncementsRouter } from './modules/announcements/announcements.routes.js';
 import { createAttendanceRouter } from './modules/attendance/attendance.routes.js';
 import { createAuditLogsRouter } from './modules/audit/audit-logs.routes.js';
@@ -33,7 +32,6 @@ import {
 import { createDashboardRouter } from './modules/reports/dashboard.routes.js';
 import { createReportsRouter } from './modules/reports/reports.routes.js';
 import { createSermonsRouter } from './modules/sermons/sermons.routes.js';
-import { createUploadsRouter } from './modules/uploads/uploads.routes.js';
 import { createUsersRouter } from './modules/users/users.routes.js';
 
 const JSON_BODY_LIMIT = '100kb';
@@ -49,9 +47,6 @@ export type AppDependencies = {
   database: Database;
   logger: Logger;
   passwordSetupLinkSender: PasswordSetupLinkSender;
-  fileStorage: FileStorage;
-  // The local folder behind fileStorage, served read-only at /api/files.
-  uploadsDirectory: string;
   // Injectable so tests can move time forward; the server passes the real clock.
   currentTime?: () => Date;
   authRateLimits?: AuthRateLimits;
@@ -60,7 +55,7 @@ export type AppDependencies = {
 
 /** Builds the Express app without listening, so tests can drive it with supertest. */
 export function createApp(dependencies: AppDependencies): Express {
-  const { environment, database, logger, fileStorage } = dependencies;
+  const { environment, database, logger } = dependencies;
   const currentTime = dependencies.currentTime ?? (() => new Date());
   const authenticate = createAuthenticate({
     database,
@@ -78,19 +73,6 @@ export function createApp(dependencies: AppDependencies): Express {
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
   app.use(createHealthRouter(database, logger));
-
-  // Uploaded files have random names and never change, so browsers may keep
-  // them for a year. Mounted before the JSON API and never lists folders.
-  app.use(
-    FILES_URL_PREFIX,
-    express.static(dependencies.uploadsDirectory, {
-      immutable: true,
-      maxAge: '365d',
-      index: false,
-      dotfiles: 'deny',
-      fallthrough: true,
-    }),
-  );
 
   const api = Router();
   api.use(
@@ -127,12 +109,11 @@ export function createApp(dependencies: AppDependencies): Express {
   api.use(createDashboardRouter({ database, authenticate, currentTime }));
   api.use(createReportsRouter({ database, authenticate, currentTime }));
   api.use(createAuditLogsRouter({ database, authenticate }));
-  api.use(createUploadsRouter({ authenticate, fileStorage }));
-  api.use(createEventsRouter({ database, authenticate, fileStorage }));
-  api.use(createAnnouncementsRouter({ database, authenticate, fileStorage, currentTime }));
+  api.use(createEventsRouter({ database, authenticate }));
+  api.use(createAnnouncementsRouter({ database, authenticate, currentTime }));
   api.use(createFinanceRouter({ database, authenticate, currentTime }));
   api.use(createSermonsRouter({ database, authenticate }));
-  api.use(createGalleryRouter({ database, authenticate, fileStorage }));
+  api.use(createGalleryRouter({ database, authenticate }));
   api.use(createPrayerRequestsRouter({ database, authenticate, currentTime }));
   app.use(API_PREFIX, api);
 

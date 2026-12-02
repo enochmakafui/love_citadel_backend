@@ -43,6 +43,37 @@ afterAll(async () => {
 });
 
 describe('finance entries', () => {
+  it('keeps a receipt as the Drive link of the file and refuses other addresses', async () => {
+    const { tithes } = await createCategories();
+    const { authorization } = await createSignedInStaff(database, { role: StaffRole.TREASURER });
+    const app = await startTestApp(database, { currentTime: () => NOW });
+    const entry = {
+      kind: 'INCOME',
+      categoryId: tithes.id,
+      amountPesewas: 5_000,
+      entryDate: '2026-11-29',
+      description: 'Offering',
+    };
+
+    const withReceipt = await request(app)
+      .post('/api/finance/entries')
+      .set('Authorization', authorization)
+      .send({
+        ...entry,
+        receiptUrl: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing',
+      });
+    const foreign = await request(app)
+      .post('/api/finance/entries')
+      .set('Authorization', authorization)
+      .send({ ...entry, receiptUrl: 'https://evil.example.com/receipt.pdf' });
+
+    expect(withReceipt.status).toBe(201);
+    expect(z.object({ receiptUrl: z.string() }).parse(withReceipt.body).receiptUrl).toBe(
+      'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view',
+    );
+    expect(foreign.status).toBe(400);
+  });
+
   it('records income and expenses and reports Net Financial Movement', async () => {
     const { tithes, utilities } = await createCategories();
     const { authorization } = await createSignedInStaff(database, { role: StaffRole.TREASURER });

@@ -3,17 +3,16 @@ import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { AuditAction } from '../../generated/prisma/enums.js';
 import { AppError } from '../../http/errors.js';
-import { idParamsSchema, storedFileUrlSchema } from '../../http/input-schemas.js';
+import { driveImageLinkSchema, idParamsSchema } from '../../http/input-schemas.js';
 import { parseRequestInput } from '../../http/validation.js';
 import type { Database } from '../../lib/database.js';
-import type { FileStorage } from '../../lib/file-storage.js';
 import { recordAuditEntry } from '../audit/audit-log.js';
 import { getAuthentication, requirePermission } from '../auth/authentication.js';
 
 const announcementInputSchema = z.object({
   title: z.string().trim().min(2).max(150),
   content: z.string().trim().min(2).max(4000),
-  imageUrl: storedFileUrlSchema,
+  imageUrl: driveImageLinkSchema,
   // Internal announcements are for staff and members only, never the website.
   isPublic: z.boolean(),
   isPublished: z.boolean(),
@@ -58,7 +57,6 @@ const ANNOUNCEMENT_NOT_FOUND = 'This announcement no longer exists.';
 type AnnouncementsRouterDependencies = {
   database: Database;
   authenticate: RequestHandler;
-  fileStorage: FileStorage;
   currentTime: () => Date;
 };
 
@@ -68,7 +66,7 @@ type AnnouncementsRouterDependencies = {
  * manual link built by the frontend: this API never sends messages.
  */
 export function createAnnouncementsRouter(dependencies: AnnouncementsRouterDependencies): Router {
-  const { database, authenticate, fileStorage, currentTime } = dependencies;
+  const { database, authenticate, currentTime } = dependencies;
   const router = Router();
   const canManageAnnouncements = [authenticate, requirePermission('announcements.manage')];
 
@@ -111,7 +109,7 @@ export function createAnnouncementsRouter(dependencies: AnnouncementsRouterDepen
     const actorId = getAuthentication(request).userId;
     const { id } = parseRequestInput(idParamsSchema, request.params);
     const input = parseRequestInput(announcementInputSchema, request.body);
-    const { announcement, replacedImageUrl } = await database.$transaction(async (transaction) => {
+    const announcement = await database.$transaction(async (transaction) => {
       const existing = await transaction.announcement.findUnique({ where: { id } });
       if (existing === null) {
         throw new AppError('not_found', ANNOUNCEMENT_NOT_FOUND);
@@ -134,21 +132,15 @@ export function createAnnouncementsRouter(dependencies: AnnouncementsRouterDepen
         entityId: id,
         details: { title: updated.title, isPublic: updated.isPublic },
       });
-      return {
-        announcement: updated,
-        replacedImageUrl: existing.imageUrl === updated.imageUrl ? null : existing.imageUrl,
-      };
+      return updated;
     });
-    if (replacedImageUrl !== null) {
-      await fileStorage.remove(replacedImageUrl);
-    }
     response.json(toAnnouncementResponse(announcement));
   });
 
   router.delete('/announcements/:id', ...canManageAnnouncements, async (request, response) => {
     const actorId = getAuthentication(request).userId;
     const { id } = parseRequestInput(idParamsSchema, request.params);
-    const removed = await database.$transaction(async (transaction) => {
+    await database.$transaction(async (transaction) => {
       const existing = await transaction.announcement.findUnique({ where: { id } });
       if (existing === null) {
         throw new AppError('not_found', ANNOUNCEMENT_NOT_FOUND);
@@ -161,11 +153,7 @@ export function createAnnouncementsRouter(dependencies: AnnouncementsRouterDepen
         entityId: id,
         details: { title: existing.title },
       });
-      return existing;
     });
-    if (removed.imageUrl !== null) {
-      await fileStorage.remove(removed.imageUrl);
-    }
     response.status(204).end();
   });
 

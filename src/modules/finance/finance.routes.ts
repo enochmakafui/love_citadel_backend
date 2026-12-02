@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { AuditAction, FinanceEntryKind } from '../../generated/prisma/enums.js';
 import { AppError } from '../../http/errors.js';
-import { idParamsSchema, storedFileUrlSchema } from '../../http/input-schemas.js';
+import { driveReceiptLinkSchema, idParamsSchema } from '../../http/input-schemas.js';
 import { buildPage, pageQuerySchema, toSkipTake } from '../../http/pagination.js';
 import { buildValidationError, parseRequestInput } from '../../http/validation.js';
 import {
@@ -29,7 +29,7 @@ const entryInputSchema = z.object({
     .max(MAXIMUM_AMOUNT_PESEWAS),
   entryDate: calendarDateSchema,
   description: z.string().trim().max(500),
-  receiptUrl: storedFileUrlSchema,
+  receiptUrl: driveReceiptLinkSchema,
 });
 
 const reversalInputSchema = z.object({

@@ -8,11 +8,11 @@ import {
   readErrorResponse,
   resetDatabase,
   startTestApp,
-  TINY_WEBP,
 } from './helpers.js';
 
 const database = createTestDatabase();
 const NOW = new Date('2026-11-30T12:00:00Z');
+const DRIVE_FILE_ID = '1AbCdEfGhIjKlMnOpQrStUvWxYz';
 
 const idSchema = z.object({ id: z.uuid() });
 const titledListSchema = z.array(z.object({ title: z.string() }));
@@ -70,6 +70,21 @@ describe('events', () => {
       AuditAction.EVENT_CREATED,
       AuditAction.EVENT_UPDATED,
     ]);
+  });
+
+  it('saves a flyer by its Drive link, in the form the website can show', async () => {
+    const { authorization } = await createSignedInStaff(database, { role: StaffRole.SECRETARY });
+    const app = await startTestApp(database);
+
+    const response = await request(app)
+      .post('/api/events')
+      .set('Authorization', authorization)
+      .send({ ...youthCamp, imageUrl: `https://drive.google.com/open?id=${DRIVE_FILE_ID}` });
+
+    expect(response.status).toBe(201);
+    expect(z.object({ imageUrl: z.string() }).parse(response.body).imageUrl).toBe(
+      `https://lh3.googleusercontent.com/d/${DRIVE_FILE_ID}`,
+    );
   });
 
   it('refuses an end date before the start and a picture from another site', async () => {
@@ -205,38 +220,71 @@ describe('sermons', () => {
 });
 
 describe('gallery', () => {
-  it('lets the Media Head add a photo, shows only published ones publicly, and deletes the files', async () => {
+  it('lets the Media Head add a photo by its Drive link and shows only published ones publicly', async () => {
     const { authorization } = await createSignedInStaff(database, { role: StaffRole.MEDIA_HEAD });
     const app = await startTestApp(database);
-    const upload = async () => {
-      const response = await request(app)
-        .post('/api/uploads?folder=gallery')
-        .set('Authorization', authorization)
-        .set('Content-Type', 'image/webp')
-        .send(TINY_WEBP);
-      return z.object({ url: z.string() }).parse(response.body).url;
-    };
-    const imageUrl = await upload();
-    const thumbnailUrl = await upload();
-
-    const draft = await request(app).post('/api/gallery').set('Authorization', authorization).send({
-      imageUrl,
-      thumbnailUrl,
+    const photo = {
+      imageUrl: `https://drive.google.com/file/d/${DRIVE_FILE_ID}/view?usp=sharing`,
       caption: 'Sunday worship',
       album: 'Sunday',
       isPublished: false,
-    });
+    };
+
+    const draft = await request(app)
+      .post('/api/gallery')
+      .set('Authorization', authorization)
+      .send(photo);
     expect(draft.status).toBe(201);
+    expect(
+      z.object({ imageUrl: z.string(), thumbnailUrl: z.string() }).parse(draft.body),
+    ).toMatchObject({
+      imageUrl: `https://lh3.googleusercontent.com/d/${DRIVE_FILE_ID}`,
+      thumbnailUrl: `https://drive.google.com/thumbnail?id=${DRIVE_FILE_ID}&sz=w400`,
+    });
     const { id } = idSchema.parse(draft.body);
     const publicWhileDraft = await request(app).get('/api/public/gallery');
     expect(z.array(z.unknown()).parse(publicWhileDraft.body)).toHaveLength(0);
+
+    await request(app)
+      .put(`/api/gallery/${id}`)
+      .set('Authorization', authorization)
+      .send({ caption: 'Sunday worship', album: 'Sunday', isPublished: true });
+    const publicAfter = await request(app).get('/api/public/gallery');
+    expect(z.array(z.object({ imageUrl: z.string() })).parse(publicAfter.body)[0]?.imageUrl).toBe(
+      `https://lh3.googleusercontent.com/d/${DRIVE_FILE_ID}`,
+    );
 
     const deleted = await request(app)
       .delete(`/api/gallery/${id}`)
       .set('Authorization', authorization);
     expect(deleted.status).toBe(204);
-    const fileAfterDelete = await request(app).get(imageUrl);
-    expect(fileAfterDelete.status).toBe(404);
+  });
+
+  it('refuses a photo that is not a link to a Drive file', async () => {
+    const { authorization } = await createSignedInStaff(database, { role: StaffRole.MEDIA_HEAD });
+    const app = await startTestApp(database);
+    const photo = { caption: null, album: null, isPublished: false };
+
+    const otherSite = await request(app)
+      .post('/api/gallery')
+      .set('Authorization', authorization)
+      .send({ ...photo, imageUrl: 'https://evil.example.com/photo.jpg' });
+    const folder = await request(app)
+      .post('/api/gallery')
+      .set('Authorization', authorization)
+      .send({ ...photo, imageUrl: 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMn' });
+    const missing = await request(app)
+      .post('/api/gallery')
+      .set('Authorization', authorization)
+      .send({ ...photo, imageUrl: null });
+
+    expect(otherSite.status).toBe(400);
+    expect(readErrorResponse(otherSite.body).message).toContain(
+      'Paste the Google Drive share link of the picture.',
+    );
+    expect(folder.status).toBe(400);
+    expect(readErrorResponse(folder.body).message).toContain('That is a folder link.');
+    expect(missing.status).toBe(400);
   });
 
   it('is not open to the Secretary', async () => {

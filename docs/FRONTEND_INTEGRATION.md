@@ -7,7 +7,8 @@ this document adds the request and response shapes, the auth flow and the traps.
 - **Live API:** `https://love-citadel-backend.onrender.com`
 - **Every route is under `/api`** except `GET /health`.
 - **JSON in, JSON out.** Send `Content-Type: application/json`. Bodies over 100 KB are refused.
-  The one exception is file upload (raw bytes, see [Uploads](#uploads)).
+  There are no file uploads: pictures and receipts are Google Drive links (see
+  [Pictures and receipts](#7-pictures-and-receipts-google-drive-links)).
 
 ## 1. Read this first: production notes
 
@@ -16,13 +17,12 @@ These come from how the API is deployed, and they decide whether sign-in survive
 ### 1.1 The browser must see one origin (the `/api` proxy)
 
 The frontend and the API are on different sites in production (for example `*.vercel.app` and
-`onrender.com`). Three things then break at once:
+`onrender.com`). Two things then break at once:
 
 | What                                                                                | Why it breaks cross-site                                                                       |
 | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | The refresh cookie `lc_refresh` is `HttpOnly; SameSite=Strict; Path=/api/auth`      | Browsers never send a `SameSite=Strict` cookie on a cross-site request, so reload-login fails. |
 | CORS answers with an origin allowlist but **no** `Access-Control-Allow-Credentials` | `fetch(..., { credentials: 'include' })` is rejected by the browser.                           |
-| Helmet sends `Cross-Origin-Resource-Policy: same-origin`                            | `<img src="https://…onrender.com/api/files/…">` on another origin is blocked.                  |
 
 **Already done:** the frontend repo has a `vercel.json` that forwards `/api/*` to Render (and
 falls back to `index.html` for client routes). Keep it; without it sign-in will not survive a
@@ -43,13 +43,12 @@ app. Use `VITE_API_BASE_URL` only if it is empty in production and local dev.
 Also: `CORS_ALLOWED_ORIGINS` on Render must list the frontend origin (comma separated, no trailing
 slash) for any call that is not proxied.
 
-### 1.2 Uploaded files live in Google Drive
+### 1.2 Pictures and receipts are Google Drive links
 
-Files are **not** stored on the server. The API saves each upload in the church's Google Drive and
-returns the file's public address, which the record keeps in the database. Nothing is lost when
-the API redeploys. Until the three `GOOGLE_DRIVE_*` settings are on Render, every upload answers
-`503 "File uploads are not set up yet."`, so show that message and let the person save the
-record without a file.
+The API stores no files. Staff upload to the church's Google Drive themselves, share the file as
+**"Anyone with the link: Viewer"**, and paste the share link into the form. The API validates the
+link, saves a normalised form of it, and the website loads the picture directly from Google.
+Details in [section 7](#7-pictures-and-receipts-google-drive-links).
 
 ### 1.3 New staff cannot receive their set-password email yet
 
@@ -487,7 +486,7 @@ type FinanceEntryInput = {
   amountPesewas: number; // integer ≥ 1
   entryDate: string; // not in the future
   description: string; // ≤500, "" allowed
-  receiptUrl: string | null; // from POST /api/uploads?folder=receipts
+  receiptUrl: string | null; // a Google Drive share link (see section 7)
 };
 type FinanceEntry = {
   id: string;
@@ -541,7 +540,7 @@ type EventInput = {
   startTime: string | null;
   endTime: string | null /* needs a startTime */;
   venue: string;
-  imageUrl: string | null /* from /uploads?folder=events */;
+  imageUrl: string | null /* a Google Drive share link (section 7) */;
   isPublished: boolean;
 };
 type StaffEvent = EventInput & { id: string; createdBy: string; updatedAt: string };
@@ -586,12 +585,12 @@ Replacing or deleting a record removes its old uploaded image from the server.
 | ------------------------- | ---------------- | ------------------------------------------------------------------ |
 | `GET /api/gallery`        | `gallery.manage` | `?album&page&size` → `Page<StaffGalleryPhoto>`                     |
 | `GET /api/gallery/albums` | `gallery.manage` | `string[]` of album names                                          |
-| `POST /api/gallery`       | `gallery.manage` | `{ imageUrl, thumbnailUrl, caption, album, isPublished }` → `201`  |
+| `POST /api/gallery`       | `gallery.manage` | `{ imageUrl, caption, album, isPublished }` → `201`                |
 | `PUT /api/gallery/:id`    | `gallery.manage` | `{ caption, album, isPublished }` (the image itself cannot change) |
-| `DELETE /api/gallery/:id` | `gallery.manage` | `204`; removes both files                                          |
+| `DELETE /api/gallery/:id` | `gallery.manage` | `204`; the file stays in Drive                                     |
 
-Upload the large image and a small thumbnail first (two calls to `/api/uploads?folder=gallery`),
-then `POST /api/gallery` with both urls. Shrink photos in the browser before sending.
+`imageUrl` is the photo's Google Drive share link (required). The API saves it as an `<img>` address and
+works out `thumbnailUrl` (a 400px version for the grid) itself, so send only one link.
 `StaffGalleryPhoto = { id, imageUrl, thumbnailUrl, caption, album, isPublished, uploadedBy, createdAt }`.
 
 ### Prayer requests (Pastor only)
@@ -691,44 +690,54 @@ type AuditLogEntry = {
 `entityType`: `user`, `member`, `member_import`, `department`, `attendance_record`, `event`,
 `announcement`, `finance_entry`, `sermon`, `gallery_photo`, `prayer_request`.
 
-## 7. Uploads
+## 7. Pictures and receipts (Google Drive links)
 
-Two steps keep every record route plain JSON:
+There is no upload endpoint. The admin keeps files in the church's Google Drive and the forms ask
+for a **link**.
 
-1. `POST /api/uploads?folder=<folder>` with the **file itself as the body** (not multipart, not
-   `FormData`). → `201 { url }`
-2. Save that `url` on the record (`imageUrl`, `thumbnailUrl`, `receiptUrl`).
+**What the admin does:** upload the file to Drive, then right-click it, choose **Share**, set
+General access to **"Anyone with the link"** (Viewer), choose **Copy link**, and paste it into the
+form. Show these steps next to every link field. A file that is not shared this way saves fine but
+shows as a broken picture to visitors.
 
-```ts
-const response = await fetch(`/api/uploads?folder=gallery`, {
-  method: 'POST',
-  headers: { Authorization: `Bearer ${accessToken}` },
-  body: file, // a File or Blob
-});
-const { url } = await response.json(); // "https://lh3.googleusercontent.com/d/1AbC…"
-```
+**Which fields take a link:**
 
-| `folder`        | Needs                  | Accepts                  |
-| --------------- | ---------------------- | ------------------------ |
-| `gallery`       | `gallery.manage`       | JPEG, PNG, WebP          |
-| `events`        | `events.manage`        | JPEG, PNG, WebP          |
-| `announcements` | `announcements.manage` | JPEG, PNG, WebP          |
-| `receipts`      | `finance.record`       | JPEG, PNG, WebP, **PDF** |
+| Where                 | Field        | Required |
+| --------------------- | ------------ | -------- |
+| Gallery photo         | `imageUrl`   | yes      |
+| Event flyer           | `imageUrl`   | no       |
+| Announcement image    | `imageUrl`   | no       |
+| Finance entry receipt | `receiptUrl` | no       |
 
-- Max **8 MB**. The type is checked from the file's bytes, not its name or `Content-Type`.
-- The returned `url` is an absolute Google address, not an `/api/...` path. Use it as-is:
-  - pictures: `https://lh3.googleusercontent.com/d/<id>`, usable directly as an `<img src>`;
-  - PDF receipts: `https://drive.google.com/file/d/<id>/view`, open it in a new tab (it is a
-    viewer page, not an image).
-- If the site sets a Content-Security-Policy, allow `img-src https://lh3.googleusercontent.com`.
-- Records only accept addresses this API produced (`Upload the file again.` otherwise), so you
-  cannot point `imageUrl` at an outside site.
-- Anyone with an address can open the file. Do not put anything private in an upload.
-- `503` means Drive is not set up or Google failed; show the `message`.
-- Replacing a record's picture or deleting the record deletes the old file from Drive for you.
-- An upload that is never attached to a record is not cleaned up. Upload when the user saves,
-  not on file-pick.
-- `GET /api/files/...` exists only for local development; do not use it in production.
+Send the pasted text as it is, or `null` (or an empty string) for none. These forms are all
+accepted: `https://drive.google.com/file/d/<id>/view?usp=sharing`, `.../open?id=<id>`,
+`.../uc?id=<id>`, and an existing `lh3.googleusercontent.com/d/<id>` address. The API **rewrites**
+the link, so use the value in the response, not what you sent:
+
+| Field                                      | Saved and returned as                                                  | How to show it                                               |
+| ------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `imageUrl` (photos, events, announcements) | `https://lh3.googleusercontent.com/d/<id>`                             | `<img src={imageUrl}>`                                       |
+| gallery `thumbnailUrl`                     | `https://drive.google.com/thumbnail?id=<id>&sz=w400` (made by the API) | `<img src={thumbnailUrl ?? imageUrl}>` in grids              |
+| `receiptUrl`                               | `https://drive.google.com/file/d/<id>/view`                            | a link that opens in a new tab (a viewer page, not an image) |
+
+**Errors** (HTTP 400, show `message`):
+
+- `Paste the Google Drive share link of the picture.` / `...of the photo.` / `...of the receipt.`:
+  the text is not a link to a Drive file (another website, a typo).
+- `That is a folder link. Open the file itself, choose Share, and copy its link.`: the admin
+  copied a folder's link.
+
+**Please add to the forms:**
+
+- A live **preview** of the saved link (`<img>` of the returned `imageUrl`) right after saving, with
+  an "If the picture does not appear, check the sharing is set to Anyone with the link" hint. The
+  API cannot see inside Drive, so this preview is the only way the admin finds out.
+- If the site sets a Content-Security-Policy, allow
+  `img-src https://lh3.googleusercontent.com https://drive.google.com`.
+- Deleting or replacing a record does not touch the file in Drive; the admin tidies Drive.
+- Anyone who has a link can open the file. Do not put anything private in it.
+- `PUT /api/gallery/:id` does not change the photo's link; to use a different file, delete the
+  photo and add it again.
 
 ## 8. Quick reference
 

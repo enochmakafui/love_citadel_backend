@@ -1,13 +1,9 @@
-import { mkdtempSync } from 'node:fs';
 import { createServer, type RequestListener, type Server } from 'node:http';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { pino } from 'pino';
 import { z } from 'zod';
 import { createApp, type AppDependencies } from '../src/app.js';
 import type { StaffRole } from '../src/generated/prisma/enums.js';
 import { createDatabase, type Database } from '../src/lib/database.js';
-import { createLocalDiskStorage } from '../src/lib/file-storage.js';
 import { hashPassword } from '../src/lib/password.js';
 import { getSessionExpiry, signAccessToken } from '../src/modules/auth/access-token.js';
 import type {
@@ -56,11 +52,7 @@ export function createRecordingLinkSender() {
 export type TestAppOptions = Partial<
   Pick<
     AppDependencies,
-    | 'passwordSetupLinkSender'
-    | 'currentTime'
-    | 'authRateLimits'
-    | 'publicFormRateLimit'
-    | 'fileStorage'
+    'passwordSetupLinkSender' | 'currentTime' | 'authRateLimits' | 'publicFormRateLimit'
   >
 >;
 
@@ -90,8 +82,6 @@ export async function startTestApp(
   database: Database,
   options: TestAppOptions = {},
 ): Promise<Server> {
-  // A fresh folder per app, so uploads from one test never show up in another.
-  const uploadsDirectory = mkdtempSync(path.join(tmpdir(), 'love-citadel-uploads-'));
   return startOnLoopback(
     createApp({
       environment: {
@@ -105,8 +95,6 @@ export async function startTestApp(
       logger: silentLogger,
       passwordSetupLinkSender:
         options.passwordSetupLinkSender ?? createRecordingLinkSender().sender,
-      fileStorage: options.fileStorage ?? createLocalDiskStorage(uploadsDirectory),
-      uploadsDirectory,
       ...(options.currentTime === undefined ? {} : { currentTime: options.currentTime }),
       ...(options.authRateLimits === undefined ? {} : { authRateLimits: options.authRateLimits }),
       ...(options.publicFormRateLimit === undefined
@@ -228,11 +216,3 @@ export function buildMemberInput(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
-
-/** The smallest file that is recognised as a WebP image (for upload tests). */
-export const TINY_WEBP = Buffer.concat([
-  Buffer.from('RIFF'),
-  Buffer.from([0x1a, 0x00, 0x00, 0x00]),
-  Buffer.from('WEBPVP8L'),
-  Buffer.alloc(18, 0),
-]);

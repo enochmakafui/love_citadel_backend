@@ -3,11 +3,11 @@ import { z } from 'zod';
 import { AuditAction } from '../../generated/prisma/enums.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { AppError } from '../../http/errors.js';
-import { idParamsSchema, optionalText, storedFileUrlSchema } from '../../http/input-schemas.js';
+import { driveImageLinkSchema, idParamsSchema, optionalText } from '../../http/input-schemas.js';
 import { buildPage, pageQuerySchema, toSkipTake } from '../../http/pagination.js';
 import { parseRequestInput } from '../../http/validation.js';
 import type { Database } from '../../lib/database.js';
-import type { FileStorage } from '../../lib/file-storage.js';
+import { buildDriveThumbnailUrl, parseDriveFileId } from '../../lib/google-drive-link.js';
 import { recordAuditEntry } from '../audit/audit-log.js';
 import { getAuthentication, requirePermission } from '../auth/authentication.js';
 
@@ -17,12 +17,21 @@ const photoDetailsSchema = z.object({
   isPublished: z.boolean(),
 });
 
-// Both files come from POST /uploads?folder=gallery: the browser sends a
-// large version and a small thumbnail for slow phone connections.
+// The staff member pastes the Google Drive share link of the photo; the
+// small version for the grid is worked out from it, not asked for.
 const newPhotoSchema = photoDetailsSchema.extend({
-  imageUrl: storedFileUrlSchema.refine((url) => url !== null, { message: 'Upload the photo.' }),
-  thumbnailUrl: storedFileUrlSchema,
+  imageUrl: driveImageLinkSchema.refine((url) => url !== null, {
+    message: 'Paste the Google Drive share link of the photo.',
+  }),
 });
+
+function thumbnailFor(imageUrl: string): string {
+  const fileId = parseDriveFileId(imageUrl);
+  if (fileId === null) {
+    throw new AppError('validation_failed', 'Paste the Google Drive share link of the photo.');
+  }
+  return buildDriveThumbnailUrl(fileId);
+}
 
 const listQuerySchema = pageQuerySchema.extend({
   album: z.string().trim().max(80).optional(),
@@ -52,12 +61,11 @@ const PHOTO_NOT_FOUND = 'This photo no longer exists.';
 type GalleryRouterDependencies = {
   database: Database;
   authenticate: RequestHandler;
-  fileStorage: FileStorage;
 };
 
 /** The photo gallery (PRD 5.9): photos only, managed by the Media Head. */
 export function createGalleryRouter(dependencies: GalleryRouterDependencies): Router {
-  const { database, authenticate, fileStorage } = dependencies;
+  const { database, authenticate } = dependencies;
   const router = Router();
   const canManageGallery = [authenticate, requirePermission('gallery.manage')];
 
@@ -94,7 +102,7 @@ export function createGalleryRouter(dependencies: GalleryRouterDependencies): Ro
       const created = await transaction.galleryPhoto.create({
         data: {
           imageUrl: input.imageUrl,
-          thumbnailUrl: input.thumbnailUrl,
+          thumbnailUrl: thumbnailFor(input.imageUrl),
           caption: input.caption,
           album: input.album,
           isPublished: input.isPublished,
@@ -143,7 +151,7 @@ export function createGalleryRouter(dependencies: GalleryRouterDependencies): Ro
   router.delete('/gallery/:id', ...canManageGallery, async (request, response) => {
     const actorId = getAuthentication(request).userId;
     const { id } = parseRequestInput(idParamsSchema, request.params);
-    const removed = await database.$transaction(async (transaction) => {
+    await database.$transaction(async (transaction) => {
       const existing = await transaction.galleryPhoto.findUnique({ where: { id } });
       if (existing === null) {
         throw new AppError('not_found', PHOTO_NOT_FOUND);
@@ -156,12 +164,7 @@ export function createGalleryRouter(dependencies: GalleryRouterDependencies): Ro
         entityId: id,
         details: { album: existing.album },
       });
-      return existing;
     });
-    await fileStorage.remove(removed.imageUrl);
-    if (removed.thumbnailUrl !== null) {
-      await fileStorage.remove(removed.thumbnailUrl);
-    }
     response.status(204).end();
   });
 

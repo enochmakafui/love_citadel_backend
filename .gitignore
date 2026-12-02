@@ -1,6 +1,7 @@
 node_modules
 dist
 coverage
+# Leftover from when the API kept uploads on disk; files now live in Google Drive.
 /uploads
 src/generated
 .env
