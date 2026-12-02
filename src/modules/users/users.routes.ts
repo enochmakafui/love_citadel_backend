@@ -4,16 +4,21 @@ import { AuditAction, StaffRole } from '../../generated/prisma/enums.js';
 import { AppError } from '../../http/errors.js';
 import { parseRequestInput } from '../../http/validation.js';
 import { isUniqueViolation, type Database } from '../../lib/database.js';
+import {
+  hashPassword,
+  MAXIMUM_PASSWORD_LENGTH,
+  MINIMUM_PASSWORD_LENGTH,
+} from '../../lib/password.js';
 import { recordAuditEntry } from '../audit/audit-log.js';
 import { getAuthentication, requirePermission } from '../auth/authentication.js';
-import {
-  buildPasswordSetupLink,
-  generatePasswordSetupToken,
-  hashPasswordSetupToken,
-  PASSWORD_SETUP_LIFETIME_MILLISECONDS,
-  type PasswordSetupLinkSender,
-} from '../auth/password-setup.js';
 import { toStaffUserSummary } from '../auth/staff-user.js';
+
+const passwordSchema = z
+  .string()
+  .min(MINIMUM_PASSWORD_LENGTH, {
+    message: `Choose a password of at least ${String(MINIMUM_PASSWORD_LENGTH)} characters.`,
+  })
+  .max(MAXIMUM_PASSWORD_LENGTH);
 
 const createUserBodySchema = z.object({
   fullName: z.string().trim().min(2).max(120),
@@ -23,7 +28,10 @@ const createUserBodySchema = z.object({
     .toLowerCase()
     .pipe(z.email({ message: 'Enter a valid email address.' })),
   role: z.enum(StaffRole),
+  password: passwordSchema,
 });
+
+const resetPasswordBodySchema = z.object({ password: passwordSchema });
 
 const changeUserBodySchema = z
   .object({
@@ -39,20 +47,18 @@ const userParamsSchema = z.object({ id: z.uuid() });
 type UsersRouterDependencies = {
   database: Database;
   authenticate: RequestHandler;
-  passwordSetupLinkSender: PasswordSetupLinkSender;
-  frontendUrl: string;
   currentTime: () => Date;
 };
 
 /**
  * Staff accounts (PRD 5.2). There is no public registration: only the Pastor
- * and the System Admin (users.manage) create accounts. A new person gets an
- * emailed link to choose their own password; nobody else ever sees it.
+ * and the System Admin (users.manage) create accounts and type the first
+ * password themselves (there is no email provider). Because the admin knows
+ * it, the person must choose their own at first sign-in (mustChangePassword).
  * Accounts are deactivated, never deleted.
  */
 export function createUsersRouter(dependencies: UsersRouterDependencies): Router {
-  const { database, authenticate, passwordSetupLinkSender, frontendUrl, currentTime } =
-    dependencies;
+  const { database, authenticate, currentTime } = dependencies;
   const router = Router();
   const canManageUsers = [authenticate, requirePermission('users.manage')];
 
@@ -63,19 +69,13 @@ export function createUsersRouter(dependencies: UsersRouterDependencies): Router
 
   router.post('/users', ...canManageUsers, async (request, response) => {
     const actorId = getAuthentication(request).userId;
-    const body = parseRequestInput(createUserBodySchema, request.body);
-    const token = generatePasswordSetupToken();
-    const now = currentTime();
+    const { password, ...profile } = parseRequestInput(createUserBodySchema, request.body);
+    const passwordHash = await hashPassword(password);
 
     try {
       const user = await database.$transaction(async (transaction) => {
-        const created = await transaction.user.create({ data: body });
-        await transaction.passwordSetupToken.create({
-          data: {
-            userId: created.id,
-            tokenHash: hashPasswordSetupToken(token),
-            expiresAt: new Date(now.getTime() + PASSWORD_SETUP_LIFETIME_MILLISECONDS),
-          },
+        const created = await transaction.user.create({
+          data: { ...profile, passwordHash, mustChangePassword: true },
         });
         await recordAuditEntry(transaction, {
           actorId,
@@ -85,11 +85,6 @@ export function createUsersRouter(dependencies: UsersRouterDependencies): Router
           details: { role: created.role },
         });
         return created;
-      });
-      await passwordSetupLinkSender.send({
-        email: user.email,
-        fullName: user.fullName,
-        link: buildPasswordSetupLink(frontendUrl, token),
       });
       response.status(201).json(toStaffUserSummary(user));
     } catch (error) {
@@ -150,6 +145,41 @@ export function createUsersRouter(dependencies: UsersRouterDependencies): Router
       return updated;
     });
     response.json(toStaffUserSummary(user));
+  });
+
+  // Without email there is no "forgot password": the admin types a new one.
+  router.put('/users/:id/password', ...canManageUsers, async (request, response) => {
+    const actorId = getAuthentication(request).userId;
+    const params = parseRequestInput(userParamsSchema, request.params);
+    const body = parseRequestInput(resetPasswordBodySchema, request.body);
+
+    if (params.id === actorId) {
+      throw new AppError('forbidden', 'Use Change password to change your own password.');
+    }
+    const passwordHash = await hashPassword(body.password);
+
+    await database.$transaction(async (transaction) => {
+      const existing = await transaction.user.findUnique({ where: { id: params.id } });
+      if (existing === null) {
+        throw new AppError('not_found', 'No staff account with that id.');
+      }
+      await transaction.user.update({
+        where: { id: params.id },
+        data: { passwordHash, mustChangePassword: true },
+      });
+      await transaction.session.updateMany({
+        where: { userId: params.id, revokedAt: null },
+        data: { revokedAt: currentTime() },
+      });
+      await recordAuditEntry(transaction, {
+        actorId,
+        action: AuditAction.PASSWORD_RESET_BY_ADMIN,
+        entityType: 'user',
+        entityId: params.id,
+        details: {},
+      });
+    });
+    response.status(204).end();
   });
 
   return router;

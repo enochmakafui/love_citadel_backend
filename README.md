@@ -16,7 +16,9 @@ npm run dev                 # http://localhost:8080 — the frontend's `npm run 
 ```
 
 The first System Admin: set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_FULL_NAME`. Locally you may also
-set `SEED_ADMIN_PASSWORD`; otherwise the seed prints a set-password link.
+set `SEED_ADMIN_PASSWORD`; otherwise the seed prints a set-password link. Every account made
+afterwards gets a password typed by the Pastor or System Admin, which the person must replace at
+their first sign-in.
 
 `npm run check` runs what CI runs: format, lint, typecheck, build and the integration tests.
 
@@ -46,10 +48,12 @@ is written for people. Responses match the frontend's `src/types/*.ts`.
 | `POST /api/auth/refresh`                | refresh cookie         | new token after a reload; same session, cookie rotated         |
 | `POST /api/auth/logout`                 | signed in              | ends the session at once and clears the cookie                 |
 | `GET /api/auth/me`                      | signed in              |                                                                |
+| `POST /api/auth/change-password`        | signed in              | `{currentPassword, newPassword}`; ends other sessions; limited |
 | `POST /api/auth/set-password`           | holder of a link       | `{token, password}`, once; rate-limited                        |
 | `GET /api/users`                        | `users.manage`         | Pastor, System Admin                                           |
-| `POST /api/users`                       | `users.manage`         | `{fullName, email, role}`; sends a set-password link           |
+| `POST /api/users`                       | `users.manage`         | `{fullName, email, role, password}`; person must change it     |
 | `PATCH /api/users/:id`                  | `users.manage`         | `{role?, active?}`; not yourself                               |
+| `PUT /api/users/:id/password`           | `users.manage`         | `{password}`; signs them out; not yourself                     |
 | `GET /api/members`                      | `members.view`         | `?search&category&departmentId&page&size` → Page               |
 | `POST /api/members`                     | `members.manage`       |                                                                |
 | `PUT /api/members/:id`                  | `members.manage`       | writes one history entry per changed field                     |

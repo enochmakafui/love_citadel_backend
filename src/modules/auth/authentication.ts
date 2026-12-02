@@ -60,6 +60,23 @@ export type AuthenticationDependencies = {
  * refused even while its token has not expired.
  */
 export function createAuthenticate(dependencies: AuthenticationDependencies): RequestHandler {
+  return buildAuthenticate(dependencies, { refuseWhilePasswordChangeIsDue: true });
+}
+
+/**
+ * For the few routes a person must still reach while they owe a new password
+ * (change it, see who they are, sign out). Everything else uses createAuthenticate.
+ */
+export function createAuthenticateAllowingPasswordChange(
+  dependencies: AuthenticationDependencies,
+): RequestHandler {
+  return buildAuthenticate(dependencies, { refuseWhilePasswordChangeIsDue: false });
+}
+
+function buildAuthenticate(
+  dependencies: AuthenticationDependencies,
+  options: { refuseWhilePasswordChangeIsDue: boolean },
+): RequestHandler {
   return async (request, _response, next) => {
     const token = readBearerToken(request);
     const now = dependencies.currentTime();
@@ -77,6 +94,10 @@ export function createAuthenticate(dependencies: AuthenticationDependencies): Re
       session.user.isActive;
     if (!sessionIsUsable) {
       throw new AppError('unauthenticated', 'Your session has expired. Please sign in again.');
+    }
+
+    if (options.refuseWhilePasswordChangeIsDue && session.user.mustChangePassword) {
+      throw new AppError('forbidden', 'Choose a new password before you continue.');
     }
 
     authenticationByRequest.set(request, {

@@ -28,12 +28,14 @@ import { toAuthUser } from './staff-user.js';
 export type AuthRateLimits = {
   signIn: RateLimit;
   setPassword: RateLimit;
+  changePassword: RateLimit;
   refresh: RateLimit;
 };
 
 export const DEFAULT_AUTH_RATE_LIMITS: AuthRateLimits = {
   signIn: { limit: 10, windowMilliseconds: 15 * 60 * 1000 },
   setPassword: { limit: 10, windowMilliseconds: 15 * 60 * 1000 },
+  changePassword: { limit: 10, windowMilliseconds: 15 * 60 * 1000 },
   // Every page reload calls refresh once, so this is generous.
   refresh: { limit: 120, windowMilliseconds: 15 * 60 * 1000 },
 };
@@ -56,6 +58,16 @@ const setPasswordBodySchema = z.object({
     .max(MAXIMUM_PASSWORD_LENGTH),
 });
 
+const changePasswordBodySchema = z.object({
+  currentPassword: z.string().min(1).max(MAXIMUM_PASSWORD_LENGTH),
+  newPassword: z
+    .string()
+    .min(MINIMUM_PASSWORD_LENGTH, {
+      message: `Choose a password of at least ${String(MINIMUM_PASSWORD_LENGTH)} characters.`,
+    })
+    .max(MAXIMUM_PASSWORD_LENGTH),
+});
+
 // The same answer for an unknown email, a wrong password, an account without
 // a password yet and a deactivated account, so nobody can find out which
 // emails have accounts.
@@ -65,7 +77,8 @@ const SIGN_IN_AGAIN_MESSAGE = 'Please sign in to continue.';
 type AuthRouterDependencies = {
   database: Database;
   accessTokenSecret: string;
-  authenticate: RequestHandler;
+  // Lets through someone who still owes a new password, so they can change it.
+  authenticateAllowingPasswordChange: RequestHandler;
   currentTime: () => Date;
   rateLimits: AuthRateLimits;
   // true in production: the refresh cookie is then sent over HTTPS only
@@ -73,8 +86,14 @@ type AuthRouterDependencies = {
 };
 
 export function createAuthRouter(dependencies: AuthRouterDependencies): Router {
-  const { database, accessTokenSecret, authenticate, currentTime, rateLimits, secureCookies } =
-    dependencies;
+  const {
+    database,
+    accessTokenSecret,
+    authenticateAllowingPasswordChange,
+    currentTime,
+    rateLimits,
+    secureCookies,
+  } = dependencies;
   const router = Router();
 
   router.post(
@@ -168,7 +187,7 @@ export function createAuthRouter(dependencies: AuthRouterDependencies): Router {
     },
   );
 
-  router.post('/auth/logout', authenticate, async (request, response) => {
+  router.post('/auth/logout', authenticateAllowingPasswordChange, async (request, response) => {
     const { sessionId } = getAuthentication(request);
     await database.session.update({
       where: { id: sessionId },
@@ -178,7 +197,7 @@ export function createAuthRouter(dependencies: AuthRouterDependencies): Router {
     response.status(204).end();
   });
 
-  router.get('/auth/me', authenticate, async (request, response) => {
+  router.get('/auth/me', authenticateAllowingPasswordChange, async (request, response) => {
     const user = await database.user.findUniqueOrThrow({
       where: { id: getAuthentication(request).userId },
     });
@@ -227,6 +246,52 @@ export function createAuthRouter(dependencies: AuthRouterDependencies): Router {
           action: AuditAction.PASSWORD_SET,
           entityType: 'user',
           entityId: setupToken.userId,
+          details: {},
+        });
+      });
+      response.status(204).end();
+    },
+  );
+
+  // The person replaces a password they know (typed by an admin, or their own).
+  // Their other sessions end; the one they are using stays signed in.
+  router.post(
+    '/auth/change-password',
+    createRateLimiter(rateLimits.changePassword, 'Too many attempts. Please wait a few minutes.'),
+    authenticateAllowingPasswordChange,
+    async (request, response) => {
+      const { userId, sessionId } = getAuthentication(request);
+      const body = parseRequestInput(changePasswordBodySchema, request.body);
+      const user = await database.user.findUniqueOrThrow({ where: { id: userId } });
+
+      const currentPasswordIsCorrect =
+        user.passwordHash !== null &&
+        (await verifyPassword(body.currentPassword, user.passwordHash));
+      if (!currentPasswordIsCorrect) {
+        throw new AppError('validation_failed', 'The current password is not correct.');
+      }
+      if (body.newPassword === body.currentPassword) {
+        throw new AppError(
+          'validation_failed',
+          'Choose a new password that is different from the current one.',
+        );
+      }
+      const passwordHash = await hashPassword(body.newPassword);
+
+      await database.$transaction(async (transaction) => {
+        await transaction.user.update({
+          where: { id: userId },
+          data: { passwordHash, mustChangePassword: false },
+        });
+        await transaction.session.updateMany({
+          where: { userId, revokedAt: null, id: { not: sessionId } },
+          data: { revokedAt: currentTime() },
+        });
+        await recordAuditEntry(transaction, {
+          actorId: userId,
+          action: AuditAction.PASSWORD_SET,
+          entityType: 'user',
+          entityId: userId,
           details: {},
         });
       });

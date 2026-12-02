@@ -10,6 +10,213 @@ this document adds the request and response shapes, the auth flow and the traps.
   There are no file uploads: pictures and receipts are Google Drive links (see
   [Pictures and receipts](#7-pictures-and-receipts-google-drive-links)).
 
+## 0. Frontend task: replace the upload logic with Drive links (do this first)
+
+**The API no longer has `POST /api/uploads` or `GET /api/files/...`** (they now answer `404`). The
+frontend still calls them, so every picture and receipt form is broken until the changes below
+are made. Pictures and receipts are now **Google Drive share links** that the admin pastes into a
+text field. The API saves a normalised link and the website loads the picture straight from
+Google. Read [section 7](#7-pictures-and-receipts-google-drive-links) for the exact link rules
+and error messages; this section is the to-do list.
+
+### What the admin does (show this next to every link field)
+
+1. Upload the picture or receipt to the church's Google Drive.
+2. Right-click it, choose **Share**, set General access to **Anyone with the link** (Viewer).
+3. Choose **Copy link** and paste it here.
+
+If step 2 is skipped the link saves fine but visitors see a broken picture, which is why the field
+must show a preview (below).
+
+### Files to delete
+
+| File                                    | Why                                                                  |
+| --------------------------------------- | -------------------------------------------------------------------- |
+| `src/services/apiUploads.ts`            | Calls the removed `/api/uploads`.                                    |
+| `src/features/uploads/useUploadFile.ts` | Wraps `uploadFile`. Delete the `uploads` folder if it is then empty. |
+| `src/utils/resizeImage.ts`              | Only the upload code used it. Nothing is shrunk in the browser now.  |
+| `src/ui/dashboard/ImageUploadField.tsx` | Replaced by `DriveLinkField` below.                                  |
+
+### Files to add
+
+**`src/utils/driveLink.ts`**: a small helper so the form can preview a link before saving. The
+server is still the judge; this only gives instant feedback.
+
+```ts
+// Mirrors the server's rules (src/lib/google-drive-link.ts in the backend).
+const ID = '[A-Za-z0-9_-]{10,128}';
+
+export function parseDriveFileId(link: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(link.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:') return null;
+  if (url.hostname === 'lh3.googleusercontent.com') {
+    return new RegExp(`^/d/(${ID})$`).exec(url.pathname)?.[1] ?? null;
+  }
+  if (url.hostname !== 'drive.google.com') return null;
+  const fromPath = new RegExp(`^/file/(?:u/\\d+/)?d/(${ID})(?:/|$)`).exec(url.pathname)?.[1];
+  if (fromPath) return fromPath;
+  const fromQuery = ['/open', '/uc', '/thumbnail'].includes(url.pathname)
+    ? url.searchParams.get('id')
+    : null;
+  return fromQuery && new RegExp(`^${ID}$`).test(fromQuery) ? fromQuery : null;
+}
+
+export function isDriveFolderLink(link: string): boolean {
+  try {
+    const url = new URL(link.trim());
+    return (
+      url.hostname === 'drive.google.com' && /^\/drive\/(?:u\/\d+\/)?folders\//.test(url.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export const driveImageUrl = (id: string) => `https://lh3.googleusercontent.com/d/${id}`;
+export const driveViewUrl = (id: string) => `https://drive.google.com/file/d/${id}/view`;
+```
+
+**`src/ui/dashboard/DriveLinkField.tsx`** (replaces `ImageUploadField`):
+
+```ts
+interface DriveLinkFieldProps {
+  label: string;
+  kind: 'image' | 'receipt'; // image: shows a picture. receipt: may be a PDF, so shows an "Open receipt" link
+  value: string | null; // the saved link from the record, or what the admin is typing
+  onChange: (link: string | null) => void; // send null when the box is empty
+  required?: boolean; // true for a gallery photo
+}
+```
+
+Behaviour:
+
+- A single-line text input (placeholder `Paste the Google Drive link`), plus the three "What the
+  admin does" steps as helper text (a collapsible "How do I get the link?" is fine).
+- `onChange(null)` when empty. Do not trim or rewrite what they paste; the server normalises it.
+- **Preview.** If `parseDriveFileId(value)` returns an id: for `kind="image"` show
+  `<img src={driveImageUrl(id)}>` with `onError` text "The picture did not load. Check that
+  sharing is set to Anyone with the link."; for `kind="receipt"` show a link
+  `<a href={driveViewUrl(id)} target="_blank" rel="noreferrer">Open receipt</a>` (a receipt may be a
+  PDF, so never put it in an `<img>`; the old `value.endsWith('.pdf')` check no longer works).
+- **Instant errors**, shown with the existing `FieldError`: if `isDriveFolderLink(value)` show
+  "That is a folder link. Open the file itself, choose Share, and copy its link."; else if the
+  text is non-empty and `parseDriveFileId` is `null` show "Paste the Google Drive share link of
+  the picture." (use "receipt" for `kind="receipt"`). Block the save button while one is showing.
+- When editing an existing record the field starts with the saved value, which is already in
+  the normalised form and is accepted again as it is.
+
+### Files to change
+
+| File                                                   | Change                                                                                                                                                      |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/features/events/EventFormModal.tsx`               | `<ImageUploadField label='Flyer (optional)' folder='events' .../>` becomes `<DriveLinkField label='Flyer (optional)' kind='image' .../>`. Remove `folder`.  |
+| `src/features/announcements/AnnouncementFormModal.tsx` | Same swap: `kind='image'`, remove `folder='announcements'`.                                                                                                 |
+| `src/features/finance/FinanceEntryFormModal.tsx`       | Same swap: `kind='receipt'`, remove `folder='receipts'` and `allowPdf`.                                                                                     |
+| `src/types/gallery.ts`                                 | Remove `thumbnailUrl` from **`NewGalleryPhoto`** only (the server works it out). Keep it on `GalleryPhoto` / `StaffGalleryPhoto`: responses still carry it. |
+| `src/services/apiGallery.ts`                           | Update the two comments ("the photo files are uploaded first", "also removes the photo files"). Deleting a photo no longer deletes the file from Drive.     |
+| `src/features/gallery/useAddGalleryPhotos.ts`          | Rewrite as below.                                                                                                                                           |
+| `src/features/gallery/AddPhotosModal.tsx`              | Replace the file picker with a link box, as below.                                                                                                          |
+
+The saved fields keep their names (`imageUrl`, `receiptUrl`) and stay `string | null`. Only what
+goes in them changes: a link instead of an upload address.
+
+**Gallery: `AddPhotosModal` and `useAddGalleryPhotos`.** Keep the album, caption and
+"show on the website" fields, and keep adding many photos at once, but the input becomes a
+**textarea: one Drive link per line** (label "Photo links, one per line"; keep the 30-line limit and
+its message). The hook takes `{ links: string[], caption, album, isPublished }` and, for each
+non-blank line in order, calls
+
+```ts
+addGalleryPhoto({ imageUrl: link, caption, album, isPublished }); // no thumbnailUrl
+```
+
+- Keep the "3 of 8" `progress`. Do not stop at the first failure: carry on with the other lines and
+  at the end show which lines failed, each with the server's `message` (for example
+  `Line 4: That is a folder link. ...`). Keep the existing `onSettled` query invalidations, so
+  photos that were saved still appear.
+- Remove the `uploadFile`, `resizeImage`, `LARGE_PHOTO_SIZE` and `THUMBNAIL_SIZE` imports.
+- Grid views already use `thumbnailUrl ?? imageUrl`. Leave them as they are.
+- `EditPhotoModal` is unchanged: `PUT /api/gallery/:id` still takes only `caption`, `album`,
+  `isPublished`. To use a different file, delete the photo and add it again.
+
+### Checklist before calling it done
+
+- [ ] `grep -rn "apiUploads\|uploadFile\|useUploadFile\|resizeImage\|ImageUploadField\|api/files"` over `src/` finds nothing.
+- [ ] Event, announcement and finance forms: paste a Drive link, see the preview, save, reopen the record and see the same preview.
+- [ ] Pasting a folder link, a non-Drive link or random text shows the messages from section 7 and blocks saving.
+- [ ] Clearing the field and saving stores no file (`null`).
+- [ ] Gallery: pasting several links adds that many photos, a bad line is reported but the others still save, and they show on the public gallery when published.
+- [ ] A file that is **not** shared as "Anyone with the link" shows the "did not load" hint in the preview.
+- [ ] `npm run build` (or the repo's usual check) passes with the deleted files gone.
+
+## 0.1 Frontend task: passwords typed by the admin (do this second)
+
+The API no longer emails a set-password link. The Pastor or System Admin types a new person's
+first password, and the person must replace it at their first sign-in. Until the frontend does the
+work below, **creating an account fails with `400`** (the body now requires `password`) and a
+person created this way is stuck behind `403` on every screen.
+
+### What changed in the API
+
+- `POST /api/users` body is now `{ fullName, email, role, password }`.
+- `PUT /api/users/:id/password` with `{ password }` → `204`: the admin resets a forgotten
+  password. It signs that person out everywhere. Not allowed on yourself (`403`).
+- `POST /api/auth/change-password` with `{ currentPassword, newPassword }` → `204`.
+- `AuthUser` (login, refresh, `GET /api/auth/me`) has a new `mustChangePassword: boolean`.
+- While `mustChangePassword` is `true`, every call except `change-password`, `me`, `logout`
+  and `refresh` answers `403` `{ code: "forbidden", message: "Choose a new password before you continue." }`.
+
+### Files to change
+
+1. **`src/types/auth.ts`**: add `mustChangePassword: boolean` to `AuthUser`.
+2. **Auth API module**: add `changePassword(currentPassword, newPassword)` →
+   `POST /api/auth/change-password`.
+3. **Users API module**: `createUser` sends `password`; add `resetUserPassword(id, password)` →
+   `PUT /api/users/:id/password`.
+4. **Route guard** (the component that waits for `refresh` before showing protected routes): if the
+   user is signed in and `mustChangePassword` is `true`, redirect every protected route to
+   `/change-password`. Once it is `false`, never show that screen again.
+5. **New `/change-password` screen**: fields current password, new password, repeat new password
+   (check they match on the client), show/hide buttons. Submit calls `changePassword`. On `204`
+   refetch `GET /api/auth/me` (or set `mustChangePassword: false` locally) and go to the
+   dashboard; the current session stays signed in, so no new sign-in is needed. Show the API's
+   `message` for `400`s ("The current password is not correct.", "Choose a password of at least
+   N characters.", "Choose a new password that is different from the current one."). Offer
+   "Sign out" because someone may want to leave.
+6. **Users screen, "New account" form**: add a password field with a show/hide button and a
+   "Make one for me" button (generate a random 12+ character password in the browser with
+   `crypto.getRandomValues`). Remove the "will get an email" text. After `201`, show the password
+   **once** with a copy button and the note "Give this to them privately. They will choose their
+   own at first sign-in."
+7. **Users screen, each row**: add "Reset password" (hidden on your own row, and for roles without
+   `users.manage`). It opens the same password field, calls `resetUserPassword`, then shows the
+   password once the same way.
+8. **Sign-in screen**: nothing new; `login` already returns `mustChangePassword`, so the guard in
+   step 4 handles the redirect.
+9. Keep `/set-password`; the backend route still exists.
+
+### Rules
+
+- Never log, store or put the password in a URL, query string or local storage. Hold it in state
+  only while the form or the "show once" panel is open.
+- Do not retry a password request automatically.
+- A `403` with the message above on any other call means the guard missed a redirect: send the
+  person to `/change-password` rather than showing an error toast.
+
+### Checklist
+
+- [ ] Create an account with a password: `201`, the password is shown once, that person can sign in with it.
+- [ ] Their first sign-in lands on `/change-password`; no other page is reachable until it is changed.
+- [ ] After changing it they reach the dashboard and `mustChangePassword` is `false` after a page reload.
+- [ ] A short password, a wrong current password and "same as current" each show the API message.
+- [ ] "Reset password" works for another user and is not offered on your own row.
+- [ ] The reset person is signed out at once and lands on `/change-password` after signing in again.
+
 ## 1. Read this first: production notes
 
 These come from how the API is deployed, and they decide whether sign-in survives a page reload.
@@ -50,12 +257,16 @@ The API stores no files. Staff upload to the church's Google Drive themselves, s
 link, saves a normalised form of it, and the website loads the picture directly from Google.
 Details in [section 7](#7-pictures-and-receipts-google-drive-links).
 
-### 1.3 New staff cannot receive their set-password email yet
+### 1.3 New staff get a password typed by the admin
 
-No email provider is configured. In production the link is **not sent and not logged**. Creating
-a staff account therefore succeeds (`201`) but the person gets nothing. Until email is set up, the
-developer has to create the first accounts with `npm run db:seed` (it prints a set-password link)
-and pass links on by hand.
+There is no email provider, so there is no emailed link. The Pastor or System Admin types the
+person's first password when creating the account (`POST /api/users`) and passes it on privately.
+The account is marked `mustChangePassword: true`: until the person has replaced it with
+`POST /api/auth/change-password`, every route except `change-password`, `me`, `logout` and
+`refresh` answers `403` with the message "Choose a new password before you continue." Redirect to
+a change-password screen whenever `mustChangePassword` is `true`. Forgotten passwords: the admin
+resets them with `PUT /api/users/:id/password`, which has the same effect. `/auth/set-password`
+still exists for the first admin made by `npm run db:seed` without a password.
 
 ## 2. Conventions
 
@@ -130,6 +341,9 @@ plus an `HttpOnly` **refresh cookie** the browser handles by itself.
    a new `{ accessToken, user }`. Do this once at app start before rendering protected routes.
 4. A refresh does **not** extend the session. After 8 hours from login, staff sign in again.
 5. `POST /api/auth/logout` (Bearer) → `204`, ends the session on the server at once.
+6. If `user.mustChangePassword` is `true` (a new account, or an admin reset), only `change-password`,
+   `me`, `logout` and `refresh` work. Send the person to the change-password screen
+   ([section 0.1](#01-frontend-task-passwords-typed-by-the-admin-do-this-second)).
 
 ```ts
 type AuthUser = {
@@ -138,6 +352,7 @@ type AuthUser = {
   email: string;
   role: 'PASTOR' | 'SECRETARY' | 'TREASURER' | 'MEDIA_HEAD' | 'DEPARTMENT_LEADER' | 'SYSTEM_ADMIN';
   extraPermissions: Permission[];
+  mustChangePassword: boolean; // true: send them to the change-password screen
 };
 ```
 
@@ -198,13 +413,14 @@ On login and set-password failures the message is deliberately the same for ever
 
 ### Auth routes
 
-| Route                         | Body                  | Success                     | Notes                                                                                                                                                                                                                 |
-| ----------------------------- | --------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/auth/login`        | `{ email, password }` | `200 { accessToken, user }` | 10 attempts / 15 min per IP. Email is case-insensitive.                                                                                                                                                               |
-| `POST /api/auth/refresh`      | none (cookie)         | `200 { accessToken, user }` | `401` clears the cookie: go to the sign-in page. 120 / 15 min.                                                                                                                                                        |
-| `POST /api/auth/logout`       | none                  | `204`                       | Bearer required.                                                                                                                                                                                                      |
-| `GET /api/auth/me`            | none                  | `200 AuthUser`              | Bearer required.                                                                                                                                                                                                      |
-| `POST /api/auth/set-password` | `{ token, password }` | `204`                       | `token` comes from the emailed link `…/set-password?token=…`. Password ≥ the minimum length (the error message says it). One use only; signs out the person's other sessions. 10 / 15 min. Then send them to sign in. |
+| Route                            | Body                               | Success                     | Notes                                                                                                                                                                                                                      |
+| -------------------------------- | ---------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/auth/login`           | `{ email, password }`              | `200 { accessToken, user }` | 10 attempts / 15 min per IP. Email is case-insensitive.                                                                                                                                                                    |
+| `POST /api/auth/refresh`         | none (cookie)                      | `200 { accessToken, user }` | `401` clears the cookie: go to the sign-in page. 120 / 15 min.                                                                                                                                                             |
+| `POST /api/auth/logout`          | none                               | `204`                       | Bearer required.                                                                                                                                                                                                           |
+| `GET /api/auth/me`               | none                               | `200 AuthUser`              | Bearer required.                                                                                                                                                                                                           |
+| `POST /api/auth/change-password` | `{ currentPassword, newPassword }` | `204`                       | Bearer required; works while `mustChangePassword` is `true`. Wrong current password, a too-short new one, or the same one again → `400` with a message to show. Signs out the other sessions, keeps this one. 10 / 15 min. |
+| `POST /api/auth/set-password`    | `{ token, password }`              | `204`                       | `token` comes from the emailed link `…/set-password?token=…`. Password ≥ the minimum length (the error message says it). One use only; signs out the person's other sessions. 10 / 15 min. Then send them to sign in.      |
 
 ## 4. Public website endpoints (no sign-in)
 
@@ -616,11 +832,12 @@ Never put request text in analytics, error reports or `console.log`.
 
 ### Users and roles (`users.manage`: Pastor, System Admin)
 
-| Route                  | Notes                                                                                                                                                                                    |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/users`       | `StaffUser[]` by name                                                                                                                                                                    |
-| `POST /api/users`      | `{ fullName, email, role }` → `201 StaffUser`; the person is emailed a set-password link (see [1.3](#13-new-staff-cannot-receive-their-set-password-email-yet)). Duplicate email → `409` |
-| `PATCH /api/users/:id` | `{ role?, active? }` (at least one). Not yourself (`403`). `active: false` signs them out everywhere at once                                                                             |
+| Route                         | Notes                                                                                                                                                                                                                    |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/users`              | `StaffUser[]` by name                                                                                                                                                                                                    |
+| `POST /api/users`             | `{ fullName, email, role, password }` → `201 StaffUser`; password ≥ the minimum length; the person must change it at first sign-in (see [1.3](#13-new-staff-get-a-password-typed-by-the-admin)). Duplicate email → `409` |
+| `PUT /api/users/:id/password` | `{ password }` → `204`. Admin reset: signs that person out everywhere and makes them choose a new one. Not yourself (`403`)                                                                                              |
+| `PATCH /api/users/:id`        | `{ role?, active? }` (at least one). Not yourself (`403`). `active: false` signs them out everywhere at once                                                                                                             |
 
 ```ts
 type StaffUser = {
@@ -745,7 +962,7 @@ the link, so use the value in the response, not what you sent:
   is reachable, `503` otherwise. If the Render service is on a plan that sleeps when idle, the first
   request after a quiet period can take tens of seconds: show a loading state, do not treat it as
   an error.
-- Rate limits (per IP): sign-in 10 / 15 min · set-password 10 / 15 min · refresh 120 / 15 min ·
+- Rate limits (per IP): sign-in 10 / 15 min · set-password 10 / 15 min · change-password 10 / 15 min · refresh 120 / 15 min ·
   public forms 5 / hour.
 - Local development: `npm run dev` serves `http://localhost:8080`; the Vite proxy forwards `/api`.
 - Enums are `UPPER_SNAKE_CASE` strings; display labels belong in the frontend.

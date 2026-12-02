@@ -86,6 +86,7 @@ enum AuditAction {
   USER_ACTIVATED
   USER_DEACTIVATED
   PASSWORD_SET
+  PASSWORD_RESET_BY_ADMIN
   MEMBER_REGISTERED
   MEMBER_UPDATED
   DEPARTMENT_CREATED
@@ -120,22 +121,24 @@ enum AuditAction {
 // A staff account. There is no public registration: only the Pastor and the
 // System Admin create accounts (PRD 5.2). Accounts are deactivated, never deleted.
 model User {
-  id               String    @id @default(uuid(7)) @db.Uuid
-  fullName         String    @map("full_name")
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  fullName           String    @map("full_name")
   // Stored lowercase, so sign-in ignores case.
-  email            String    @unique
-  role             StaffRole
+  email              String    @unique
+  role               StaffRole
   // Permissions granted one by one on top of the role (e.g. finance for a System Admin).
-  extraPermissions String[]  @default([]) @map("extra_permissions")
-  // scrypt hash. Null until the person sets a password from their emailed link.
-  passwordHash     String?   @map("password_hash")
-  isActive         Boolean   @default(true) @map("is_active")
+  extraPermissions   String[]  @default([]) @map("extra_permissions")
+  // scrypt hash. Null only for an account made before passwords were typed by an admin.
+  passwordHash       String?   @map("password_hash")
+  // true while the password is one an admin typed: the person must choose their own first.
+  mustChangePassword Boolean   @default(false) @map("must_change_password")
+  isActive           Boolean   @default(true) @map("is_active")
   // The member record of this person. A Department Leader sees only the
   // departments this member leads.
-  memberId         String?   @unique @map("member_id") @db.Uuid
-  lastSignInAt     DateTime? @map("last_sign_in_at") @db.Timestamptz(3)
-  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  memberId           String?   @unique @map("member_id") @db.Uuid
+  lastSignInAt       DateTime? @map("last_sign_in_at") @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   member                Member?                @relation("UserMember", fields: [memberId], references: [id], onDelete: SetNull)
   sessions              Session[]

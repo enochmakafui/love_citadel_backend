@@ -14,7 +14,10 @@ import {
   DEFAULT_AUTH_RATE_LIMITS,
   type AuthRateLimits,
 } from './modules/auth/auth.routes.js';
-import { createAuthenticate } from './modules/auth/authentication.js';
+import {
+  createAuthenticate,
+  createAuthenticateAllowingPasswordChange,
+} from './modules/auth/authentication.js';
 import type { PasswordSetupLinkSender } from './modules/auth/password-setup.js';
 import { createDepartmentsRouter } from './modules/departments/departments.routes.js';
 import { createEventsRouter } from './modules/events/events.routes.js';
@@ -57,11 +60,15 @@ export type AppDependencies = {
 export function createApp(dependencies: AppDependencies): Express {
   const { environment, database, logger } = dependencies;
   const currentTime = dependencies.currentTime ?? (() => new Date());
-  const authenticate = createAuthenticate({
+  const authenticationDependencies = {
     database,
     accessTokenSecret: environment.JWT_ACCESS_SECRET,
     currentTime,
-  });
+  };
+  const authenticate = createAuthenticate(authenticationDependencies);
+  const authenticateAllowingPasswordChange = createAuthenticateAllowingPasswordChange(
+    authenticationDependencies,
+  );
   const app = express();
 
   app.set('trust proxy', environment.TRUST_PROXY_HOPS);
@@ -86,7 +93,7 @@ export function createApp(dependencies: AppDependencies): Express {
     createAuthRouter({
       database,
       accessTokenSecret: environment.JWT_ACCESS_SECRET,
-      authenticate,
+      authenticateAllowingPasswordChange,
       currentTime,
       rateLimits: dependencies.authRateLimits ?? DEFAULT_AUTH_RATE_LIMITS,
       secureCookies: environment.NODE_ENV === 'production',
@@ -96,8 +103,6 @@ export function createApp(dependencies: AppDependencies): Express {
     createUsersRouter({
       database,
       authenticate,
-      passwordSetupLinkSender: dependencies.passwordSetupLinkSender,
-      frontendUrl: environment.FRONTEND_URL,
       currentTime,
     }),
   );

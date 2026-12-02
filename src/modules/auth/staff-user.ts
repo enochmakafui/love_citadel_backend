@@ -9,6 +9,8 @@ export type AuthUser = {
   email: string;
   role: StaffRole;
   extraPermissions: Permission[];
+  // true until the person replaces the password an admin typed for them
+  mustChangePassword: boolean;
 };
 
 export function toAuthUser(user: User): AuthUser {
@@ -18,6 +20,7 @@ export function toAuthUser(user: User): AuthUser {
     email: user.email,
     role: user.role,
     extraPermissions: user.extraPermissions.filter(isPermission),
+    mustChangePassword: user.mustChangePassword,
   };
 }
 

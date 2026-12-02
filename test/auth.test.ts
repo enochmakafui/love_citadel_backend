@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { StaffRole } from '../src/generated/prisma/enums.js';
+import { AuditAction, StaffRole } from '../src/generated/prisma/enums.js';
 import {
   createRecordingLinkSender,
   createSignedInStaff,
@@ -23,6 +23,7 @@ const sessionSchema = z.object({
     email: z.string(),
     role: z.enum(StaffRole),
     extraPermissions: z.array(z.string()),
+    mustChangePassword: z.boolean(),
   }),
 });
 
@@ -83,6 +84,7 @@ describe('POST /api/auth/login', () => {
       authRateLimits: {
         signIn: { limit: 2, windowMilliseconds: 60_000 },
         setPassword: { limit: 2, windowMilliseconds: 60_000 },
+        changePassword: { limit: 2, windowMilliseconds: 60_000 },
         refresh: { limit: 2, windowMilliseconds: 60_000 },
       },
     });
@@ -262,5 +264,84 @@ describe('POST /api/auth/set-password', () => {
 
     expect(response.status).toBe(400);
     expect(readErrorResponse(response.body).message).toContain('at least 10 characters');
+  });
+});
+
+describe('POST /api/auth/change-password', () => {
+  it('lets someone who owes a new password reach only change-password, me and logout', async () => {
+    const { user, authorization } = await createSignedInStaff(database, {
+      role: StaffRole.SECRETARY,
+    });
+    await database.user.update({ where: { id: user.id }, data: { mustChangePassword: true } });
+    const app = await startTestApp(database);
+
+    const members = await request(app).get('/api/members').set('Authorization', authorization);
+    const me = await request(app).get('/api/auth/me').set('Authorization', authorization);
+    const change = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', authorization)
+      .send({ currentPassword: TEST_PASSWORD, newPassword: 'my-own-new-password' });
+    const membersAfter = await request(app).get('/api/members').set('Authorization', authorization);
+
+    expect(members.status).toBe(403);
+    expect(readErrorResponse(members.body).message).toBe(
+      'Choose a new password before you continue.',
+    );
+    expect(me.status).toBe(200);
+    expect(me.body).toMatchObject({ mustChangePassword: true });
+    expect(change.status).toBe(204);
+    expect(membersAfter.status).toBe(200);
+    const updated = await database.user.findUniqueOrThrow({ where: { id: user.id } });
+    expect(updated.mustChangePassword).toBe(false);
+    const auditEntries = await database.auditLogEntry.count({
+      where: { action: AuditAction.PASSWORD_SET, entityId: user.id },
+    });
+    expect(auditEntries).toBe(1);
+  });
+
+  it('signs out the other sessions and keeps the current one', async () => {
+    const { user, authorization } = await createSignedInStaff(database, {
+      role: StaffRole.SECRETARY,
+    });
+    const other = await database.session.create({
+      data: { userId: user.id, expiresAt: new Date(Date.now() + 60_000) },
+    });
+    const app = await startTestApp(database);
+
+    await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', authorization)
+      .send({ currentPassword: TEST_PASSWORD, newPassword: 'my-own-new-password' });
+
+    const otherSession = await database.session.findUniqueOrThrow({ where: { id: other.id } });
+    expect(otherSession.revokedAt).not.toBeNull();
+    const stillSignedIn = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', authorization);
+    expect(stillSignedIn.status).toBe(200);
+  });
+
+  it.each([
+    [
+      'a wrong current password',
+      'wrong-password-1',
+      'my-own-new-password',
+      'The current password is not correct.',
+    ],
+    ['a new password that is too short', TEST_PASSWORD, 'short', 'at least'],
+    ['the same password again', TEST_PASSWORD, TEST_PASSWORD, 'different'],
+  ])('refuses %s', async (_name, currentPassword, newPassword, message) => {
+    const { authorization } = await createSignedInStaff(database, { role: StaffRole.SECRETARY });
+    const app = await startTestApp(database);
+
+    const response = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', authorization)
+      .send({ currentPassword, newPassword });
+
+    expect(response.status).toBe(400);
+    const error = readErrorResponse(response.body);
+    const text = [error.message, ...(error.details?.issues.map((issue) => issue.message) ?? [])];
+    expect(text.join(' ')).toContain(message);
   });
 });
