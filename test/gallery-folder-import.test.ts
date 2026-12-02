@@ -92,7 +92,7 @@ describe('POST /api/gallery/import-folder', () => {
     });
     expect(await database.galleryPhoto.count()).toBe(0);
     expect(fetchSpy).toHaveBeenCalledWith(
-      expect.stringContaining(encodeURIComponent(`'${FOLDER_ID}' in parents`)),
+      `https://drive.google.com/embeddedfolderview?id=${FOLDER_ID}`,
       expect.anything(),
     );
   });

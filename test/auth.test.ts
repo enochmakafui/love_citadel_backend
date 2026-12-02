@@ -3,7 +3,11 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { AuditAction, StaffRole } from '../src/generated/prisma/enums.js';
 import {
-  createRecordingLinkSender,
+  generatePasswordSetupToken,
+  hashPasswordSetupToken,
+  PASSWORD_SETUP_LIFETIME_MILLISECONDS,
+} from '../src/modules/auth/password-setup.js';
+import {
   createSignedInStaff,
   createStaffUser,
   createTestDatabase,
@@ -231,14 +235,19 @@ describe('protected routes', () => {
 
 describe('POST /api/auth/set-password', () => {
   it('lets a new staff member choose a password once, then sign in with it', async () => {
-    const links = createRecordingLinkSender();
-    const { authorization } = await createSignedInStaff(database, { role: StaffRole.PASTOR });
-    const app = await startTestApp(database, { passwordSetupLinkSender: links.sender });
-    await request(app)
-      .post('/api/users')
-      .set('Authorization', authorization)
-      .send({ fullName: 'Kofi Asante', email: 'kofi@example.com', role: 'TREASURER' });
-    const token = links.latestTokenFor('kofi@example.com');
+    // The first System Admin from `npm run db:seed` gets a link like this.
+    const kofi = await database.user.create({
+      data: { fullName: 'Kofi Asante', email: 'kofi@example.com', role: StaffRole.TREASURER },
+    });
+    const token = generatePasswordSetupToken();
+    await database.passwordSetupToken.create({
+      data: {
+        userId: kofi.id,
+        tokenHash: hashPasswordSetupToken(token),
+        expiresAt: new Date(Date.now() + PASSWORD_SETUP_LIFETIME_MILLISECONDS),
+      },
+    });
+    const app = await startTestApp(database);
 
     const setPassword = await request(app)
       .post('/api/auth/set-password')
