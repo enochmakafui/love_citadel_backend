@@ -269,6 +269,75 @@ many imports (10 per hour). Do not retry automatically.
 - [ ] Editing any field after a check disables Import until the folder is checked again.
 - [ ] Single links tab still works as before.
 
+## 0.3 Frontend task: testimonies (do this fourth)
+
+Visitors can send a testimony from the website. It stays private until the **Secretary** publishes
+it from the dashboard. Only published testimonies appear on the public site. Shapes and routes:
+[Testimonies endpoints](#testimonies-testimoniesmanage-secretary) and
+[public endpoints](#4-public-website-endpoints-no-sign-in).
+
+### Files to add or change
+
+1. **`src/types/testimonies.ts`** (new): `PublicTestimony`, `TestimonyInput`, `StaffTestimony`
+   (see the guide sections above).
+2. **`src/utils/permissions.ts`**: add `testimonies.manage` for the Secretary only (the API's matrix
+   wins if they differ).
+3. **`src/services/apiPublic.ts`** (or the public API module): `getPublicTestimonies(limit)` and
+   `submitTestimony(input)`.
+4. **`src/services/apiTestimonies.ts`** (new, staff): `listTestimonies({ status, page, size })`,
+   `publishTestimony(id)`, `hideTestimony(id)`.
+5. **Public website:**
+   - a **Share your testimony** form (name, contact, message, "keep me anonymous" checkbox). When
+     anonymous is ticked, hide or disable name and contact. Message: 10 to 3000 characters, show a
+     counter. After `201` show "Thank you. Your testimony will appear once it has been reviewed.";
+     do not add it to the page.
+   - a **Testimonies** section (Home or its own page) listing `GET /api/public/testimonies`. Show
+     "Anonymous" when `name` is `null`. Render `message` as plain text, never as HTML.
+   - a `429` means too many forms from this connection: show the API message.
+6. **Dashboard (Secretary):** a **Testimonies** page with tabs Pending, Published, Hidden. Show the
+   `pendingCount` as a badge on the menu item. Each row shows name (or "Anonymous"), contact,
+   message and date. Pending rows have **Publish** and **Reject** (`hide`). Published rows have
+   **Take down** (`hide`). Hidden rows have **Publish**. Refresh the list and the badge after each
+   action.
+
+### Checklist
+
+- [ ] Submitting the public form shows the thank-you message and nothing appears publicly yet.
+- [ ] An anonymous submission shows no name or contact in the dashboard.
+- [ ] The Secretary sees it under Pending with the badge count, publishes it, and it appears on the public site.
+- [ ] Taking it down removes it from the public site; publishing again brings it back.
+- [ ] Other roles (Treasurer, Media Head, System Admin) do not see the Testimonies menu and get `403` from the API.
+- [ ] The public list never shows the contact.
+
+## 0.4 Frontend task: forgot password (do this fifth)
+
+There is still no email provider, so "Forgot password" cannot send a link. It **asks an admin** to
+reset the password: the Pastor or System Admin sees the request on the Users screen and types a
+new password (`PUT /api/users/:id/password`, section 0.1), which the person must change at their
+next sign-in. Signed-in staff can also change their own password at any time.
+
+### Files to change
+
+1. **Sign-in screen:** a **Forgot password?** link to a new `/forgot-password` screen.
+2. **New `/forgot-password` screen:** one email field and a button. Call
+   `POST /api/auth/forgot-password` with `{ email }`. On `204` always show the same message,
+   whatever the email: "If that email belongs to a staff account, the church admin has been asked
+   to reset your password. Contact them to get your new password." Never say whether the account
+   exists. On `429` show the API message.
+3. **Users screen (`StaffUser.passwordResetRequestedAt`):** show a **Reset requested** badge (with
+   the date) on rows where it is not `null`, and put those rows first or add a filter. The existing
+   **Reset password** action clears it. Consider a badge on the Users menu with the count.
+4. **Signed-in staff:** add **Change password** to the account menu (the existing
+   `/change-password` screen from section 0.1, with current password required). It is not only for
+   the forced first sign-in.
+
+### Checklist
+
+- [ ] Forgot password on a real and on an unknown email show the identical message.
+- [ ] After a request, the admin sees "Reset requested" on that person's row.
+- [ ] The admin resets the password, the badge disappears, and the person must choose a new password at sign-in.
+- [ ] Signed-in staff can change their own password from the account menu.
+
 ## 1. Read this first: production notes
 
 These come from how the API is deployed, and they decide whether sign-in survives a page reload.
@@ -465,14 +534,15 @@ On login and set-password failures the message is deliberately the same for ever
 
 ### Auth routes
 
-| Route                            | Body                               | Success                     | Notes                                                                                                                                                                                                                      |
-| -------------------------------- | ---------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/auth/login`           | `{ email, password }`              | `200 { accessToken, user }` | 10 attempts / 15 min per IP. Email is case-insensitive.                                                                                                                                                                    |
-| `POST /api/auth/refresh`         | none (cookie)                      | `200 { accessToken, user }` | `401` clears the cookie: go to the sign-in page. 120 / 15 min.                                                                                                                                                             |
-| `POST /api/auth/logout`          | none                               | `204`                       | Bearer required.                                                                                                                                                                                                           |
-| `GET /api/auth/me`               | none                               | `200 AuthUser`              | Bearer required.                                                                                                                                                                                                           |
-| `POST /api/auth/change-password` | `{ currentPassword, newPassword }` | `204`                       | Bearer required; works while `mustChangePassword` is `true`. Wrong current password, a too-short new one, or the same one again → `400` with a message to show. Signs out the other sessions, keeps this one. 10 / 15 min. |
-| `POST /api/auth/set-password`    | `{ token, password }`              | `204`                       | `token` comes from the emailed link `…/set-password?token=…`. Password ≥ the minimum length (the error message says it). One use only; signs out the person's other sessions. 10 / 15 min. Then send them to sign in.      |
+| Route                            | Body                               | Success                     | Notes                                                                                                                                                                                                                                                 |
+| -------------------------------- | ---------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/auth/login`           | `{ email, password }`              | `200 { accessToken, user }` | 10 attempts / 15 min per IP. Email is case-insensitive.                                                                                                                                                                                               |
+| `POST /api/auth/refresh`         | none (cookie)                      | `200 { accessToken, user }` | `401` clears the cookie: go to the sign-in page. 120 / 15 min.                                                                                                                                                                                        |
+| `POST /api/auth/logout`          | none                               | `204`                       | Bearer required.                                                                                                                                                                                                                                      |
+| `GET /api/auth/me`               | none                               | `200 AuthUser`              | Bearer required.                                                                                                                                                                                                                                      |
+| `POST /api/auth/forgot-password` | `{ email }`                        | `204`                       | Public. Always `204`, whether or not the email has an account (never say which). It only flags the account; **no email is sent**. A Pastor or System Admin then sees "Reset requested" on the Users screen and types a new password. 5 / hour per IP. |
+| `POST /api/auth/change-password` | `{ currentPassword, newPassword }` | `204`                       | Bearer required; works while `mustChangePassword` is `true`. Wrong current password, a too-short new one, or the same one again → `400` with a message to show. Signs out the other sessions, keeps this one. 10 / 15 min.                            |
+| `POST /api/auth/set-password`    | `{ token, password }`              | `204`                       | `token` comes from the emailed link `…/set-password?token=…`. Password ≥ the minimum length (the error message says it). One use only; signs out the person's other sessions. 10 / 15 min. Then send them to sign in.                                 |
 
 ## 4. Public website endpoints (no sign-in)
 
@@ -485,8 +555,27 @@ parameters are 1–50, default 20.
 | `GET /api/public/announcements`    | `limit`                                   | `PublicAnnouncement[]`   |
 | `GET /api/public/sermons`          | `limit`                                   | `PublicSermon[]`         |
 | `GET /api/public/gallery`          | `limit`                                   | `PublicPhoto[]`          |
+| `GET /api/public/testimonies`      | `limit`                                   | `PublicTestimony[]`      |
+| `POST /api/public/testimonies`     | body below                                | `201 { received: true }` |
 | `POST /api/public/prayer-requests` | body below                                | `201 { received: true }` |
 | `POST /api/public/contact`         | body below                                | `201 { received: true }` |
+
+```ts
+type PublicTestimony = {
+  id: string;
+  name: string | null;
+  message: string;
+  publishedAt: string | null;
+};
+
+// POST /api/public/testimonies. Saved as pending: it is NOT shown until the Secretary publishes it.
+type TestimonyInput = {
+  name: string | null; // max 120
+  contact: string | null; // phone or email, max 120. Staff only, never shown publicly
+  message: string; // 10 to 3000 characters
+  anonymous: boolean; // true: the API keeps no name or contact
+};
+```
 
 ```ts
 type PublicEvent = {
@@ -558,6 +647,7 @@ Both forms share a limit of **5 per hour per IP** (`429`, message is ready to sh
 | `events.manage`        |   ✓    |     ✓     |           |            |             |              |
 | `siteContent.manage`   |   ✓    |     ✓     |           |            |             |              |
 | `gallery.manage`       |        |           |           |     ✓      |             |              |
+| `testimonies.manage`   |        |     ✓     |           |            |             |              |
 | `prayerRequests.view`  |   ✓    |           |           |            |             |              |
 | `reports.view`         |   ✓    |     ✓     |     ✓     |            |             |              |
 | `users.manage`         |   ✓    |           |           |            |             |      ✓       |
@@ -886,6 +976,31 @@ links). No Google key or setup is needed; the folder only has to be shared. Sugg
 folder" tab beside "Single links" in the add-photos form, with "Check folder" and "Import N photos"
 buttons.
 
+### Testimonies (`testimonies.manage`: Secretary)
+
+| Route                              | Notes                                                                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `GET /api/testimonies`             | `?status=pending\|published\|hidden\|all` (default `pending`), `page`, `size` → `Page` **plus `pendingCount`** |
+| `PUT /api/testimonies/:id/publish` | makes it public; returns the item; safe to repeat                                                              |
+| `PUT /api/testimonies/:id/hide`    | turns a pending one down, or takes a published one off the site; safe to repeat                                |
+
+```ts
+type StaffTestimony = {
+  id: string;
+  name: string | null;
+  contact: string | null; // staff only
+  message: string;
+  isAnonymous: boolean;
+  status: 'PENDING' | 'PUBLISHED' | 'HIDDEN';
+  createdAt: string;
+  reviewedAt: string | null;
+  reviewedBy: string | null; // full name of who last published or hid it
+};
+```
+
+Nothing is deleted. A hidden testimony can be published again. Do not put the message text in
+analytics, error reports or `console.log`.
+
 ### Prayer requests (Pastor only)
 
 | Route                               | Notes                                                                                    |
@@ -924,11 +1039,12 @@ type StaffUser = {
   role: Role;
   active: boolean;
   lastSignInAt: string | null;
+  passwordResetRequestedAt: string | null; // set when the person used "Forgot password"; cleared by a reset
 };
 ```
 
-There is no public registration and no delete; deactivate instead. Nobody but the person sets
-their own password.
+There is no public registration and no delete; deactivate instead. The admin types a new
+person's first password and any reset ([section 0.1](#01-frontend-task-passwords-typed-by-the-admin-do-this-second)).
 
 ### Reports
 
@@ -1039,7 +1155,7 @@ the link, so use the value in the response, not what you sent:
   is reachable, `503` otherwise. If the Render service is on a plan that sleeps when idle, the first
   request after a quiet period can take tens of seconds: show a loading state, do not treat it as
   an error.
-- Rate limits (per IP): sign-in 10 / 15 min · set-password 10 / 15 min · change-password 10 / 15 min · refresh 120 / 15 min ·
+- Rate limits (per IP): sign-in 10 / 15 min · set-password 10 / 15 min · change-password 10 / 15 min · forgot-password 5 / hour · refresh 120 / 15 min ·
   public forms 5 / hour.
 - Local development: `npm run dev` serves `http://localhost:8080`; the Vite proxy forwards `/api`.
 - Enums are `UPPER_SNAKE_CASE` strings; display labels belong in the frontend.

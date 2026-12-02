@@ -79,6 +79,15 @@ enum SermonPlatform {
   @@schema("app")
 }
 
+enum TestimonyStatus {
+  PENDING
+  PUBLISHED
+  HIDDEN
+
+  @@map("testimony_status")
+  @@schema("app")
+}
+
 enum AuditAction {
   SIGNED_IN
   USER_CREATED
@@ -109,6 +118,9 @@ enum AuditAction {
   GALLERY_PHOTO_UPDATED
   GALLERY_PHOTO_DELETED
   GALLERY_PHOTOS_IMPORTED
+  PASSWORD_RESET_REQUESTED
+  TESTIMONY_PUBLISHED
+  TESTIMONY_HIDDEN
   PRAYER_REQUEST_MARKED_READ
 
   @@map("audit_action")
@@ -122,24 +134,26 @@ enum AuditAction {
 // A staff account. There is no public registration: only the Pastor and the
 // System Admin create accounts (PRD 5.2). Accounts are deactivated, never deleted.
 model User {
-  id                 String    @id @default(uuid(7)) @db.Uuid
-  fullName           String    @map("full_name")
+  id                       String    @id @default(uuid(7)) @db.Uuid
+  fullName                 String    @map("full_name")
   // Stored lowercase, so sign-in ignores case.
-  email              String    @unique
-  role               StaffRole
+  email                    String    @unique
+  role                     StaffRole
   // Permissions granted one by one on top of the role (e.g. finance for a System Admin).
-  extraPermissions   String[]  @default([]) @map("extra_permissions")
+  extraPermissions         String[]  @default([]) @map("extra_permissions")
   // scrypt hash. Null only for an account made before passwords were typed by an admin.
-  passwordHash       String?   @map("password_hash")
+  passwordHash             String?   @map("password_hash")
   // true while the password is one an admin typed: the person must choose their own first.
-  mustChangePassword Boolean   @default(false) @map("must_change_password")
-  isActive           Boolean   @default(true) @map("is_active")
+  // Set when the person asks for a reset from the sign-in page; an admin sees it and types a new password.
+  passwordResetRequestedAt DateTime? @map("password_reset_requested_at") @db.Timestamptz(3)
+  mustChangePassword       Boolean   @default(false) @map("must_change_password")
+  isActive                 Boolean   @default(true) @map("is_active")
   // The member record of this person. A Department Leader sees only the
   // departments this member leads.
-  memberId           String?   @unique @map("member_id") @db.Uuid
-  lastSignInAt       DateTime? @map("last_sign_in_at") @db.Timestamptz(3)
-  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  memberId                 String?   @unique @map("member_id") @db.Uuid
+  lastSignInAt             DateTime? @map("last_sign_in_at") @db.Timestamptz(3)
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   member                Member?                @relation("UserMember", fields: [memberId], references: [id], onDelete: SetNull)
   sessions              Session[]
@@ -152,6 +166,7 @@ model User {
   events                Event[]
   announcements         Announcement[]
   galleryPhotos         GalleryPhoto[]
+  reviewedTestimonies   Testimony[]
 
   @@map("users")
   @@schema("app")
@@ -477,6 +492,28 @@ model PrayerRequest {
 
   @@index([createdAt])
   @@map("prayer_requests")
+  @@schema("app")
+}
+
+// Sent from the website. Stays private until the Secretary publishes it.
+// An anonymous testimony keeps no name or contact, like a prayer request.
+model Testimony {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  name         String?
+  // Never shown publicly: only for staff who may want to follow up.
+  contact      String?
+  message      String
+  isAnonymous  Boolean         @map("is_anonymous")
+  status       TestimonyStatus @default(PENDING)
+  publishedAt  DateTime?       @map("published_at") @db.Timestamptz(3)
+  reviewedById String?         @map("reviewed_by_id") @db.Uuid
+  reviewedAt   DateTime?       @map("reviewed_at") @db.Timestamptz(3)
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  reviewedBy User? @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@map("testimonies")
   @@schema("app")
 }
 

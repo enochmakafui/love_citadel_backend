@@ -29,6 +29,7 @@ export type AuthRateLimits = {
   signIn: RateLimit;
   setPassword: RateLimit;
   changePassword: RateLimit;
+  forgotPassword: RateLimit;
   refresh: RateLimit;
 };
 
@@ -36,6 +37,8 @@ export const DEFAULT_AUTH_RATE_LIMITS: AuthRateLimits = {
   signIn: { limit: 10, windowMilliseconds: 15 * 60 * 1000 },
   setPassword: { limit: 10, windowMilliseconds: 15 * 60 * 1000 },
   changePassword: { limit: 10, windowMilliseconds: 15 * 60 * 1000 },
+  // Each request only flags an account for an admin, so a few tries an hour is plenty.
+  forgotPassword: { limit: 5, windowMilliseconds: 60 * 60 * 1000 },
   // Every page reload calls refresh once, so this is generous.
   refresh: { limit: 120, windowMilliseconds: 15 * 60 * 1000 },
 };
@@ -57,6 +60,8 @@ const setPasswordBodySchema = z.object({
     })
     .max(MAXIMUM_PASSWORD_LENGTH),
 });
+
+const forgotPasswordBodySchema = z.object({ email: z.string().trim().toLowerCase().max(254) });
 
 const changePasswordBodySchema = z.object({
   currentPassword: z.string().min(1).max(MAXIMUM_PASSWORD_LENGTH),
@@ -253,6 +258,36 @@ export function createAuthRouter(dependencies: AuthRouterDependencies): Router {
     },
   );
 
+  // There is no email provider, so nothing is sent: this only flags the account
+  // so a Pastor or System Admin sees "reset requested" and types a new password.
+  // The answer is the same whether or not the email has an account.
+  router.post(
+    '/auth/forgot-password',
+    createRateLimiter(rateLimits.forgotPassword, 'Too many requests. Please try again later.'),
+    async (request, response) => {
+      const body = parseRequestInput(forgotPasswordBodySchema, request.body);
+      const user = emailSchema.safeParse(body.email).success
+        ? await database.user.findUnique({ where: { email: body.email } })
+        : null;
+      if (user !== null && user.isActive) {
+        await database.$transaction(async (transaction) => {
+          await transaction.user.update({
+            where: { id: user.id },
+            data: { passwordResetRequestedAt: currentTime() },
+          });
+          await recordAuditEntry(transaction, {
+            actorId: null,
+            action: AuditAction.PASSWORD_RESET_REQUESTED,
+            entityType: 'user',
+            entityId: user.id,
+            details: {},
+          });
+        });
+      }
+      response.status(204).end();
+    },
+  );
+
   // The person replaces a password they know (typed by an admin, or their own).
   // Their other sessions end; the one they are using stays signed in.
   router.post(
@@ -281,7 +316,7 @@ export function createAuthRouter(dependencies: AuthRouterDependencies): Router {
       await database.$transaction(async (transaction) => {
         await transaction.user.update({
           where: { id: userId },
-          data: { passwordHash, mustChangePassword: false },
+          data: { passwordHash, mustChangePassword: false, passwordResetRequestedAt: null },
         });
         await transaction.session.updateMany({
           where: { userId, revokedAt: null, id: { not: sessionId } },

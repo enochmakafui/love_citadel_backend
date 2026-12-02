@@ -48,6 +48,7 @@ is written for people. Responses match the frontend's `src/types/*.ts`.
 | `POST /api/auth/refresh`                | refresh cookie         | new token after a reload; same session, cookie rotated                             |
 | `POST /api/auth/logout`                 | signed in              | ends the session at once and clears the cookie                                     |
 | `GET /api/auth/me`                      | signed in              |                                                                                    |
+| `POST /api/auth/forgot-password`        | anyone                 | `{email}`; flags the account for an admin, same answer always; 5/hour              |
 | `POST /api/auth/change-password`        | signed in              | `{currentPassword, newPassword}`; ends other sessions; limited                     |
 | `POST /api/auth/set-password`           | holder of a link       | `{token, password}`, once; rate-limited                                            |
 | `GET /api/users`                        | `users.manage`         | Pastor, System Admin                                                               |
@@ -81,6 +82,8 @@ is written for people. Responses match the frontend's `src/types/*.ts`.
 | `GET/POST /api/sermons`                 | `siteContent.manage`   | `PUT`/`DELETE /:id`; YouTube/Facebook links only                                   |
 | `GET/POST /api/gallery`                 | `gallery.manage`       | `GET /gallery/albums`, `PUT`/`DELETE /:id`; photo = Drive link                     |
 | `POST /api/gallery/import-folder`       | `gallery.manage`       | `{folderUrl, album, caption, isPublished, confirm}`; preview, then import; 10/hour |
+| `GET /api/testimonies`                  | `testimonies.manage`   | Secretary; `?status=pending                                                        | published | hidden | all`; adds `pendingCount` |
+| `PUT /api/testimonies/:id/publish`      | `testimonies.manage`   | makes it public; `/hide` takes it down or turns it down; audited, no text logged   |
 | `GET /api/prayer-requests`              | `prayerRequests.view`  | Pastor only; `?status=unread\|all`                                                 |
 | `PUT /api/prayer-requests/:id/read`     | `prayerRequests.view`  | logs no prayer text                                                                |
 | `GET /api/public/events`                | anyone                 | `?when=upcoming\|past&limit`, published only                                       |
@@ -88,6 +91,8 @@ is written for people. Responses match the frontend's `src/types/*.ts`.
 | `GET /api/public/sermons`               | anyone                 | YouTube/Facebook links, published only                                             |
 | `GET /api/public/gallery`               | anyone                 | published only                                                                     |
 | `POST /api/public/prayer-requests`      | anyone                 | private; anonymous keeps no name; rate-limited                                     |
+| `GET /api/public/testimonies`           | anyone                 | published only; never the contact                                                  |
+| `POST /api/public/testimonies`          | anyone                 | waits for the Secretary; anonymous keeps no name; rate-limited                     |
 | `POST /api/public/contact`              | anyone                 | rate-limited                                                                       |
 
 ## Pictures and receipts (Google Drive links)

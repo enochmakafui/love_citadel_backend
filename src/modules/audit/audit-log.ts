@@ -14,6 +14,7 @@ export const AUDIT_ENTITY_TYPES = [
   'sermon',
   'gallery_photo',
   'prayer_request',
+  'testimony',
 ] as const;
 
 export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];

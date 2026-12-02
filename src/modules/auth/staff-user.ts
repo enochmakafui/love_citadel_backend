@@ -32,6 +32,8 @@ export type StaffUserSummary = {
   role: StaffRole;
   active: boolean;
   lastSignInAt: string | null;
+  // Set when the person asked for a reset from the sign-in page and no admin has acted yet.
+  passwordResetRequestedAt: string | null;
 };
 
 export function toStaffUserSummary(user: User): StaffUserSummary {
@@ -42,5 +44,6 @@ export function toStaffUserSummary(user: User): StaffUserSummary {
     role: user.role,
     active: user.isActive,
     lastSignInAt: user.lastSignInAt?.toISOString() ?? null,
+    passwordResetRequestedAt: user.passwordResetRequestedAt?.toISOString() ?? null,
   };
 }

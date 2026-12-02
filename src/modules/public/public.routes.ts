@@ -39,6 +39,13 @@ const prayerRequestBodySchema = z.object({
   anonymous: z.boolean(),
 });
 
+const testimonyBodySchema = z.object({
+  name: optionalText(120),
+  contact: optionalText(120),
+  message: z.string().trim().min(10).max(3000),
+  anonymous: z.boolean(),
+});
+
 const contactMessageBodySchema = z.object({
   name: z.string().trim().min(2).max(120),
   email: z
@@ -157,6 +164,25 @@ export function createPublicRouter(dependencies: PublicRouterDependencies): Rout
     );
   });
 
+  // Only testimonies the Secretary has published. The contact is never returned,
+  // and an anonymous one has no name to return.
+  router.get('/public/testimonies', async (request, response) => {
+    const query = parseRequestInput(limitQuerySchema, request.query);
+    const testimonies = await database.testimony.findMany({
+      where: { status: 'PUBLISHED' },
+      orderBy: { publishedAt: 'desc' },
+      take: query.limit,
+    });
+    response.json(
+      testimonies.map((testimony) => ({
+        id: testimony.id,
+        name: testimony.name,
+        message: testimony.message,
+        publishedAt: testimony.publishedAt?.toISOString() ?? null,
+      })),
+    );
+  });
+
   router.get('/public/gallery', async (request, response) => {
     const query = parseRequestInput(limitQuerySchema, request.query);
     const photos = await database.galleryPhoto.findMany({
@@ -184,6 +210,21 @@ export function createPublicRouter(dependencies: PublicRouterDependencies): Rout
         name: body.anonymous ? null : body.name,
         contact: body.anonymous ? null : body.contact,
         request: body.request,
+        isAnonymous: body.anonymous,
+      },
+    });
+    response.status(201).json({ received: true });
+  });
+
+  // Waits for the Secretary: nothing sent here is public until it is published.
+  // An anonymous testimony keeps no name or contact, even if the form sent them.
+  router.post('/public/testimonies', formLimiter, async (request, response) => {
+    const body = parseRequestInput(testimonyBodySchema, request.body);
+    await database.testimony.create({
+      data: {
+        name: body.anonymous ? null : body.name,
+        contact: body.anonymous ? null : body.contact,
+        message: body.message,
         isAnonymous: body.anonymous,
       },
     });

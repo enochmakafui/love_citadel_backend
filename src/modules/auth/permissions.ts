@@ -18,6 +18,8 @@ export const PERMISSIONS = [
   'announcements.manage',
   'events.manage',
   'gallery.manage',
+  // Reads testimonies sent from the website and decides which become public.
+  'testimonies.manage',
   // Prayer requests are private: only the Pastor reads them (decided
   // 2026-11-30, docs/DECISIONS.md in the frontend).
   'prayerRequests.view',
@@ -54,6 +56,7 @@ const ROLE_PERMISSIONS: Record<StaffRole, readonly Permission[]> = {
     'attendance.manage',
     'departments.view',
     'departments.manage',
+    'testimonies.manage',
     'announcements.manage',
     'events.manage',
     'siteContent.manage',

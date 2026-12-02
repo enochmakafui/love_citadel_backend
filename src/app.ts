@@ -35,6 +35,7 @@ import {
 import { createDashboardRouter } from './modules/reports/dashboard.routes.js';
 import { createReportsRouter } from './modules/reports/reports.routes.js';
 import { createSermonsRouter } from './modules/sermons/sermons.routes.js';
+import { createTestimoniesRouter } from './modules/testimonies/testimonies.routes.js';
 import { createUsersRouter } from './modules/users/users.routes.js';
 
 const JSON_BODY_LIMIT = '100kb';
@@ -120,6 +121,7 @@ export function createApp(dependencies: AppDependencies): Express {
   api.use(createSermonsRouter({ database, authenticate }));
   api.use(createGalleryRouter({ database, authenticate }));
   api.use(createPrayerRequestsRouter({ database, authenticate, currentTime }));
+  api.use(createTestimoniesRouter({ database, authenticate, currentTime }));
   app.use(API_PREFIX, api);
 
   app.use(notFoundHandler);

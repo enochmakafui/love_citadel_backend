@@ -177,7 +177,7 @@ export function createUsersRouter(dependencies: UsersRouterDependencies): Router
         }
         await transaction.user.update({
           where: { id: params.id },
-          data: { passwordHash, mustChangePassword: true },
+          data: { passwordHash, mustChangePassword: true, passwordResetRequestedAt: null },
         });
         await transaction.session.updateMany({
           where: { userId: params.id, revokedAt: null },

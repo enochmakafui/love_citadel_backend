@@ -89,6 +89,7 @@ describe('POST /api/auth/login', () => {
         signIn: { limit: 2, windowMilliseconds: 60_000 },
         setPassword: { limit: 2, windowMilliseconds: 60_000 },
         changePassword: { limit: 2, windowMilliseconds: 60_000 },
+        forgotPassword: { limit: 2, windowMilliseconds: 60_000 },
         refresh: { limit: 2, windowMilliseconds: 60_000 },
       },
     });
@@ -352,5 +353,88 @@ describe('POST /api/auth/change-password', () => {
     const error = readErrorResponse(response.body);
     const text = [error.message, ...(error.details?.issues.map((issue) => issue.message) ?? [])];
     expect(text.join(' ')).toContain(message);
+  });
+});
+
+describe('POST /api/auth/forgot-password', () => {
+  it('flags the account for an admin and gives the same answer for an unknown email', async () => {
+    const staff = await createStaffUser(database, {
+      role: StaffRole.TREASURER,
+      email: 'treasurer@example.com',
+    });
+    const app = await startTestApp(database);
+
+    const known = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email: ' Treasurer@Example.com ' });
+    const unknown = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email: 'nobody@example.com' });
+
+    expect(known.status).toBe(204);
+    expect(unknown.status).toBe(204);
+    expect(known.body).toEqual(unknown.body);
+    const flagged = await database.user.findUniqueOrThrow({ where: { id: staff.id } });
+    expect(flagged.passwordResetRequestedAt).not.toBeNull();
+    expect(
+      await database.auditLogEntry.count({
+        where: { action: AuditAction.PASSWORD_RESET_REQUESTED, entityId: staff.id },
+      }),
+    ).toBe(1);
+  });
+
+  it('does not flag a deactivated account', async () => {
+    const staff = await createStaffUser(database, { role: StaffRole.TREASURER });
+    await database.user.update({ where: { id: staff.id }, data: { isActive: false } });
+    const app = await startTestApp(database);
+
+    const response = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email: staff.email });
+
+    expect(response.status).toBe(204);
+    const unchanged = await database.user.findUniqueOrThrow({ where: { id: staff.id } });
+    expect(unchanged.passwordResetRequestedAt).toBeNull();
+  });
+
+  it('is rate-limited', async () => {
+    const app = await startTestApp(database, {
+      authRateLimits: {
+        signIn: { limit: 10, windowMilliseconds: 60_000 },
+        setPassword: { limit: 10, windowMilliseconds: 60_000 },
+        changePassword: { limit: 10, windowMilliseconds: 60_000 },
+        forgotPassword: { limit: 2, windowMilliseconds: 60_000 },
+        refresh: { limit: 10, windowMilliseconds: 60_000 },
+      },
+    });
+    const attempt = { email: 'nobody@example.com' };
+    await request(app).post('/api/auth/forgot-password').send(attempt);
+    await request(app).post('/api/auth/forgot-password').send(attempt);
+
+    const response = await request(app).post('/api/auth/forgot-password').send(attempt);
+
+    expect(response.status).toBe(429);
+  });
+
+  it('shows in the Users list until an admin resets the password', async () => {
+    const admin = await createSignedInStaff(database, { role: StaffRole.SYSTEM_ADMIN });
+    const treasurer = await createStaffUser(database, { role: StaffRole.TREASURER });
+    const app = await startTestApp(database);
+    await request(app).post('/api/auth/forgot-password').send({ email: treasurer.email });
+
+    const before = await request(app).get('/api/users').set('Authorization', admin.authorization);
+    await request(app)
+      .put(`/api/users/${treasurer.id}/password`)
+      .set('Authorization', admin.authorization)
+      .send({ password: 'brand-new-password' });
+    const after = await request(app).get('/api/users').set('Authorization', admin.authorization);
+
+    const requestedAt = (body: unknown) =>
+      z
+        .array(z.object({ id: z.string(), passwordResetRequestedAt: z.string().nullable() }))
+        .parse(body)
+        .find((user) => user.id === treasurer.id)?.passwordResetRequestedAt;
+    expect(requestedAt(before.body)).not.toBeNull();
+    expect(requestedAt(after.body)).toBeNull();
   });
 });
