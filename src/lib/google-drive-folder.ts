@@ -1,15 +1,22 @@
-import { z } from 'zod';
-
-const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+// Lists the pictures in a Drive folder that is shared as "Anyone with the
+// link", without any Google credentials: it reads the folder's public page
+// (the one Google offers for embedding a folder). That page is not a
+// documented API, so if Google changes it the import answers "did not answer"
+// instead of guessing, and single links keep working.
+const FOLDER_PAGE_URL = 'https://drive.google.com/embeddedfolderview';
+const FOLDER_PAGE_MARKER = 'flip-entries';
+const ENTRY_SEPARATOR = '<div class="flip-entry" id="entry-';
+const FILE_ID_PATTERN = /^[A-Za-z0-9_-]{10,128}$/;
+const MIME_TYPE_PATTERN = /\/type\/([a-z]+\/[a-z0-9.+-]+)"/;
+const TITLE_PATTERN = /class="flip-entry-title">([^<]*)</;
 // HEIC is left out: browsers cannot show it.
-const PICTURE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-const PAGE_SIZE = 100;
+const PICTURE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 const REQUEST_TIMEOUT_MILLISECONDS = 15_000;
 export const MAXIMUM_FOLDER_PHOTOS = 200;
 
 export type DriveFolderPicture = { id: string; name: string };
 
-export type DriveFolderFailure = 'not_visible' | 'api_refused' | 'unreachable';
+export type DriveFolderFailure = 'not_visible' | 'unreachable';
 
 export class DriveFolderError extends Error {
   constructor(readonly reason: DriveFolderFailure) {
@@ -18,58 +25,66 @@ export class DriveFolderError extends Error {
   }
 }
 
-const filesPageSchema = z.object({
-  files: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
-  nextPageToken: z.string().optional(),
-});
+function decodeHtmlText(text: string): string {
+  return text
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&');
+}
+
+/** Pulls the pictures out of the folder page. Files of other kinds and sub-folders are skipped. */
+export function readFolderPictures(page: string): DriveFolderPicture[] {
+  const pictures: DriveFolderPicture[] = [];
+  for (const entry of page.split(ENTRY_SEPARATOR).slice(1)) {
+    const id = entry.slice(0, entry.indexOf('"'));
+    const mimeType = MIME_TYPE_PATTERN.exec(entry)?.[1];
+    const title = TITLE_PATTERN.exec(entry)?.[1];
+    if (
+      FILE_ID_PATTERN.test(id) &&
+      mimeType !== undefined &&
+      PICTURE_TYPES.has(mimeType) &&
+      title !== undefined
+    ) {
+      pictures.push({ id, name: decodeHtmlText(title) });
+    }
+  }
+  return pictures;
+}
 
 /**
  * The pictures directly inside a folder (not sub-folders), by file name.
- * folderId must come from parseDriveFolderId. The API key travels in the query
- * string, so neither the address nor the key may ever be logged.
+ * folderId must come from parseDriveFolderId.
  */
 export async function listFolderPictures(
   folderId: string,
-  apiKey: string,
 ): Promise<{ pictures: DriveFolderPicture[]; truncated: boolean }> {
-  const pictures: DriveFolderPicture[] = [];
-  const typeFilter = PICTURE_TYPES.map((type) => `mimeType = '${type}'`).join(' or ');
-  let pageToken: string | undefined;
-
-  do {
-    const query = new URLSearchParams({
-      q: `'${folderId}' in parents and trashed = false and (${typeFilter})`,
-      fields: 'nextPageToken, files(id, name)',
-      orderBy: 'name',
-      pageSize: String(PAGE_SIZE),
-      key: apiKey,
-      ...(pageToken === undefined ? {} : { pageToken }),
-    });
-
-    let response: Response;
-    try {
-      response = await fetch(`${DRIVE_FILES_URL}?${query.toString()}`, {
+  let response: Response;
+  try {
+    response = await fetch(
+      `${FOLDER_PAGE_URL}?${new URLSearchParams({ id: folderId }).toString()}`,
+      {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MILLISECONDS),
-      });
-    } catch {
-      throw new DriveFolderError('unreachable');
-    }
-    // 404: the folder does not exist or is not shared with "Anyone with the link".
-    if (response.status === 404) {
-      throw new DriveFolderError('not_visible');
-    }
-    // 400, 401, 403, 429: bad key, Drive API not enabled, or the daily limit.
-    if (!response.ok) {
-      throw new DriveFolderError('api_refused');
-    }
-    const parsed = filesPageSchema.safeParse(await response.json().catch(() => null));
-    if (!parsed.success) {
-      throw new DriveFolderError('api_refused');
-    }
-    pictures.push(...parsed.data.files);
-    pageToken = parsed.data.nextPageToken;
-  } while (pageToken !== undefined && pictures.length <= MAXIMUM_FOLDER_PHOTOS);
+      },
+    );
+  } catch {
+    throw new DriveFolderError('unreachable');
+  }
+  // 404: the folder does not exist, or is not shared with "Anyone with the link".
+  if (response.status === 404) {
+    throw new DriveFolderError('not_visible');
+  }
+  if (!response.ok) {
+    throw new DriveFolderError('unreachable');
+  }
+  const page = await response.text().catch(() => '');
+  // A sign-in page instead of the folder means it is not shared.
+  if (!page.includes(FOLDER_PAGE_MARKER)) {
+    throw new DriveFolderError('not_visible');
+  }
 
+  const pictures = readFolderPictures(page);
   return {
     pictures: pictures.slice(0, MAXIMUM_FOLDER_PHOTOS),
     truncated: pictures.length > MAXIMUM_FOLDER_PHOTOS,

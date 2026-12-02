@@ -30,9 +30,6 @@ const environmentSchema = z.object({
   JWT_ACCESS_SECRET: z.string().min(MINIMUM_SECRET_LENGTH),
   // The website the set-password links point at.
   FRONTEND_URL: z.url({ protocol: /^https?$/ }),
-  // Lets staff import a whole Drive folder into the gallery. Without it the
-  // folder import answers "not set up yet" and single links still work.
-  GOOGLE_DRIVE_API_KEY: z.string().min(20).optional(),
 });
 
 export type Environment = z.infer<typeof environmentSchema>;

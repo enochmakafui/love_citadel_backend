@@ -12,7 +12,6 @@ import {
 } from './helpers.js';
 
 const database = createTestDatabase();
-const API_KEY = 'test-only-google-api-key-0123456789';
 const FOLDER_ID = '1FolderIdFolderIdFolderId';
 const FOLDER_URL = `https://drive.google.com/drive/folders/${FOLDER_ID}?usp=sharing`;
 const IMPORT_URL = '/api/gallery/import-folder';
@@ -30,11 +29,13 @@ function picture(index: number) {
   return { id: `PictureId${String(index).padStart(4, '0')}abc`, name: `IMG_${String(index)}.jpg` };
 }
 
-function answerWith(files: { id: string; name: string }[], nextPageToken?: string) {
-  return new Response(
-    JSON.stringify({ files, ...(nextPageToken === undefined ? {} : { nextPageToken }) }),
-    { status: 200, headers: { 'Content-Type': 'application/json' } },
-  );
+function entryHtml(file: { id: string; name: string }, mimeType = 'image/jpeg') {
+  return `<div class="flip-entry" id="entry-${file.id}" tabindex="0" role="link"><div class="flip-entry-info"><a href="https://drive.google.com/file/d/${file.id}/view"><div class="flip-entry-list-icon"><img src="https://drive-thirdparty.googleusercontent.com/16/type/${mimeType}" alt=""/></div><div class="flip-entry-title">${file.name}</div></a></div></div>`;
+}
+
+function answerWith(files: { id: string; name: string }[], otherEntries = '') {
+  const html = `<html><body><div class="flip-entries">${files.map((file) => entryHtml(file)).join('')}${otherEntries}</div></body></html>`;
+  return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html' } });
 }
 
 // supertest talks to the app over http, so only the app's own calls to Google
@@ -72,7 +73,7 @@ async function signedInMediaHead() {
 describe('POST /api/gallery/import-folder', () => {
   it('previews a folder without saving anything', async () => {
     const { authorization } = await signedInMediaHead();
-    const app = await startTestApp(database, { googleDriveApiKey: API_KEY });
+    const app = await startTestApp(database);
     const fetchSpy = mockDrive(answerWith([picture(1), picture(2), picture(3)]));
 
     const response = await request(app)
@@ -98,7 +99,7 @@ describe('POST /api/gallery/import-folder', () => {
 
   it('imports the pictures with the album, caption, thumbnails and one audit entry', async () => {
     const { user, authorization } = await signedInMediaHead();
-    const app = await startTestApp(database, { googleDriveApiKey: API_KEY });
+    const app = await startTestApp(database);
     mockDrive(answerWith([picture(1), picture(2), picture(3)]));
 
     const response = await request(app)
@@ -124,12 +125,11 @@ describe('POST /api/gallery/import-folder', () => {
     expect(auditEntries).toHaveLength(1);
     const logged = JSON.stringify(auditEntries);
     expect(logged).not.toContain(FOLDER_ID);
-    expect(logged).not.toContain(API_KEY);
   });
 
   it('skips photos already in the gallery when the same folder is imported again', async () => {
     const { authorization } = await signedInMediaHead();
-    const app = await startTestApp(database, { googleDriveApiKey: API_KEY });
+    const app = await startTestApp(database);
     const body = { ...details, folderUrl: FOLDER_URL, confirm: true };
     mockDrive(answerWith([picture(1), picture(2), picture(3)]));
     await request(app).post(IMPORT_URL).set('Authorization', authorization).send(body);
@@ -148,16 +148,29 @@ describe('POST /api/gallery/import-folder', () => {
     expect(await database.galleryPhoto.count()).toBe(3);
   });
 
+  it('skips sub-folders and files that are not pictures', async () => {
+    const { authorization } = await signedInMediaHead();
+    const app = await startTestApp(database);
+    const subFolder = entryHtml(picture(8), 'application/vnd.google-apps.folder');
+    const document = entryHtml(picture(9), 'application/pdf');
+    mockDrive(answerWith([picture(1)], subFolder + document));
+
+    const response = await request(app)
+      .post(IMPORT_URL)
+      .set('Authorization', authorization)
+      .send({ ...details, folderUrl: FOLDER_URL, confirm: false });
+
+    expect(resultSchema.parse(response.body)).toMatchObject({
+      found: 1,
+      sampleNames: ['IMG_1.jpg'],
+    });
+  });
+
   it('handles only the first 200 pictures and says it stopped', async () => {
     const { authorization } = await signedInMediaHead();
-    const app = await startTestApp(database, { googleDriveApiKey: API_KEY });
-    const firstPage = Array.from({ length: 100 }, (_item, index) => picture(index));
-    const secondPage = Array.from({ length: 100 }, (_item, index) => picture(100 + index));
-    mockDrive(
-      answerWith(firstPage, 'page-two'),
-      answerWith(secondPage, 'page-three'),
-      answerWith([picture(200), picture(201)]),
-    );
+    const app = await startTestApp(database);
+    const many = Array.from({ length: 201 }, (_item, index) => picture(index));
+    mockDrive(answerWith(many));
 
     const response = await request(app)
       .post(IMPORT_URL)
@@ -184,7 +197,7 @@ describe('POST /api/gallery/import-folder', () => {
     ],
   ])('refuses %s', async (_name, folderUrl, message) => {
     const { authorization } = await signedInMediaHead();
-    const app = await startTestApp(database, { googleDriveApiKey: API_KEY });
+    const app = await startTestApp(database);
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
     const response = await request(app)
@@ -199,7 +212,7 @@ describe('POST /api/gallery/import-folder', () => {
 
   it('refuses an empty folder', async () => {
     const { authorization } = await signedInMediaHead();
-    const app = await startTestApp(database, { googleDriveApiKey: API_KEY });
+    const app = await startTestApp(database);
     mockDrive(answerWith([]));
 
     const response = await request(app)
@@ -213,7 +226,7 @@ describe('POST /api/gallery/import-folder', () => {
 
   it('explains how to share the folder when Google cannot find it', async () => {
     const { authorization } = await signedInMediaHead();
-    const app = await startTestApp(database, { googleDriveApiKey: API_KEY });
+    const app = await startTestApp(database);
     mockDrive(new Response('{}', { status: 404 }));
 
     const response = await request(app)
@@ -223,15 +236,14 @@ describe('POST /api/gallery/import-folder', () => {
 
     expect(response.status).toBe(404);
     expect(readErrorResponse(response.body).message).toContain('Anyone with the link');
-    expect(JSON.stringify(response.body)).not.toContain(API_KEY);
   });
 
   it.each([
-    ['Google refuses the key', new Response('{}', { status: 403 })],
-    ['Google cannot be reached', new Error(`network down for key=${API_KEY}`)],
-  ])('answers 503 when %s, without leaking the key', async (_name, failure) => {
+    ['Google answers with an error', new Response('{}', { status: 500 })],
+    ['Google cannot be reached', new Error('network down')],
+  ])('answers 503 when %s', async (_name, failure) => {
     const { authorization } = await signedInMediaHead();
-    const app = await startTestApp(database, { googleDriveApiKey: API_KEY });
+    const app = await startTestApp(database);
     mockDrive(failure);
 
     const response = await request(app)
@@ -240,25 +252,24 @@ describe('POST /api/gallery/import-folder', () => {
       .send({ ...details, folderUrl: FOLDER_URL, confirm: false });
 
     expect(response.status).toBe(503);
-    expect(JSON.stringify(response.body)).not.toContain(API_KEY);
   });
 
-  it('says it is not set up when no API key is configured', async () => {
+  it('treats a sign-in page instead of the folder as not shared', async () => {
     const { authorization } = await signedInMediaHead();
     const app = await startTestApp(database);
+    mockDrive(new Response('<html>Sign in</html>', { status: 200 }));
 
     const response = await request(app)
       .post(IMPORT_URL)
       .set('Authorization', authorization)
       .send({ ...details, folderUrl: FOLDER_URL, confirm: false });
 
-    expect(response.status).toBe(503);
-    expect(readErrorResponse(response.body).message).toContain('not set up yet');
+    expect(response.status).toBe(404);
   });
 
   it('is refused to the Secretary', async () => {
     const { authorization } = await createSignedInStaff(database, { role: StaffRole.SECRETARY });
-    const app = await startTestApp(database, { googleDriveApiKey: API_KEY });
+    const app = await startTestApp(database);
 
     const response = await request(app)
       .post(IMPORT_URL)

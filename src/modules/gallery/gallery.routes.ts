@@ -77,13 +77,11 @@ const PHOTO_NOT_FOUND = 'This photo no longer exists.';
 type GalleryRouterDependencies = {
   database: Database;
   authenticate: RequestHandler;
-  // undefined: importing a whole folder is not set up
-  driveApiKey: string | undefined;
 };
 
 /** The photo gallery (PRD 5.9): photos only, managed by the Media Head. */
 export function createGalleryRouter(dependencies: GalleryRouterDependencies): Router {
-  const { database, authenticate, driveApiKey } = dependencies;
+  const { database, authenticate } = dependencies;
   const router = Router();
   const canManageGallery = [authenticate, requirePermission('gallery.manage')];
 
@@ -149,12 +147,6 @@ export function createGalleryRouter(dependencies: GalleryRouterDependencies): Ro
     async (request, response) => {
       const actorId = getAuthentication(request).userId;
       const input = parseRequestInput(importFolderSchema, request.body);
-      if (driveApiKey === undefined) {
-        throw new AppError(
-          'service_unavailable',
-          'Importing a whole folder is not set up yet. Paste the photo links one by one for now.',
-        );
-      }
       const folderId = parseDriveFolderId(input.folderUrl);
       if (folderId === null) {
         throw new AppError(
@@ -165,7 +157,7 @@ export function createGalleryRouter(dependencies: GalleryRouterDependencies): Ro
         );
       }
 
-      const folder = await listFolderPictures(folderId, driveApiKey).catch((error: unknown) => {
+      const folder = await listFolderPictures(folderId).catch((error: unknown) => {
         if (error instanceof DriveFolderError && error.reason === 'not_visible') {
           throw new AppError(
             'not_found',

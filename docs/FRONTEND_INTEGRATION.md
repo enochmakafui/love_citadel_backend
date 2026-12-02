@@ -217,6 +217,58 @@ person created this way is stuck behind `403` on every screen.
 - [ ] "Reset password" works for another user and is not offered on your own row.
 - [ ] The reset person is signed out at once and lands on `/change-password` after signing in again.
 
+## 0.2 Frontend task: import a whole Drive folder into the gallery (do this third)
+
+The Media Head can paste ONE Drive **folder** link and every picture in it becomes a gallery photo.
+The API does the listing (Google blocks browsers from doing it). Full request and response shapes:
+[Gallery endpoints](#import-a-whole-drive-folder-post-apigalleryimport-folder).
+
+### Files to change
+
+1. **`src/types/gallery.ts`**: add `FolderImportInput = { folderUrl, album, caption, isPublished, confirm }`
+   (same `album` / `caption` / `isPublished` types as `NewGalleryPhoto`) and
+   `FolderImportResult = { found, newCount, alreadyAddedCount, truncated, sampleNames, createdCount }`.
+2. **`src/services/apiGallery.ts`**: add `importGalleryFolder(input)` →
+   `POST /api/gallery/import-folder`, returning `FolderImportResult`.
+3. **New `src/features/gallery/useImportGalleryFolder.ts`**: two mutations (or one with `confirm`):
+   `checkFolder` (`confirm: false`) and `importFolder` (`confirm: true`). After a successful
+   import, invalidate the gallery and album queries.
+4. **`src/features/gallery/AddPhotosModal.tsx`**: two tabs, **Whole folder** (new) and **Single
+   links** (the current one, unchanged). Whole folder shows:
+   - a folder link box, the album, the caption and "Show on the website";
+   - a **Check folder** button. On success show "42 new photos found, 3 already added, for example
+     IMG_001.jpg, IMG_002.jpg" from `newCount`, `alreadyAddedCount` and `sampleNames`;
+   - an **Import 42 photos** button, enabled only after a successful check and only if
+     `newCount > 0`. It sends the same values with `confirm: true`, then closes the modal and
+     shows "42 photos added";
+   - if `truncated` is `true`, add "The folder has more than 200 photos. Only the first 200 were
+     handled: import again to add the rest.";
+   - a note that only pictures directly inside the folder are imported, not sub-folders.
+5. Changing the folder link, album, caption or visibility after a check must clear the check, so
+   the Import button always matches what was checked.
+
+### Help text (show beside the folder box)
+
+1. Put the pictures in one folder in the church's Google Drive.
+2. Right-click the **folder**, choose **Share**, set General access to **Anyone with the link**.
+3. Copy the folder link and paste it here.
+
+### Errors to show (always the API's `message`)
+
+`400` not a folder link, a file link, or an empty folder · `404` folder not shared (the message
+says how) · `503` Google did not answer (tell them to try again, or use Single links meanwhile) · `429` too
+many imports (10 per hour). Do not retry automatically.
+
+### Checklist
+
+- [ ] Check folder shows the counts and sample names and adds nothing to the gallery.
+- [ ] Import adds exactly `newCount` photos into the chosen album, in the chosen visibility.
+- [ ] Importing the same folder again reports 0 new, N already added, and adds nothing.
+- [ ] A file link, plain text and a non-Drive link each show the API message.
+- [ ] An unshared folder shows the "Anyone with the link" message.
+- [ ] Editing any field after a check disables Import until the folder is checked again.
+- [ ] Single links tab still works as before.
+
 ## 1. Read this first: production notes
 
 These come from how the API is deployed, and they decide whether sign-in survives a page reload.
@@ -829,8 +881,8 @@ type FolderImportResult = {
 
 Only JPG, PNG, WebP and GIF files directly inside the folder are imported (not sub-folders, not
 HEIC). Show the API `message` for errors: `400` (not a folder link, a file link, or an empty
-folder), `404` (folder not shared: tells them how), `503` (Google did not answer, or the import is
-"not set up yet" because `GOOGLE_DRIVE_API_KEY` is not set on Render). Suggested screen: a "Whole
+folder), `404` (folder not shared: tells them how), `503` (Google did not answer: try again later or use Single
+links). No Google key or setup is needed; the folder only has to be shared. Suggested screen: a "Whole
 folder" tab beside "Single links" in the add-photos form, with "Check folder" and "Import N photos"
 buttons.
 

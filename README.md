@@ -33,7 +33,6 @@ their first sign-in.
 | `TRUST_PROXY_HOPS`     | no       | reverse proxies in front of the API (for per-IP rate limits) |
 | `JWT_ACCESS_SECRET`    | yes      | 32+ characters                                               |
 | `FRONTEND_URL`         | yes      | where set-password links point                               |
-| `GOOGLE_DRIVE_API_KEY` | no       | read-only key; lets staff import a whole Drive folder        |
 | `LOG_LEVEL`            | no       | pino level, default `info`                                   |
 | `SEED_ADMIN_*`         | no       | used by `npm run db:seed` only                               |
 

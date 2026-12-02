@@ -45,12 +45,7 @@ const API_PREFIX = '/api';
 export type AppDependencies = {
   environment: Pick<
     Environment,
-    | 'NODE_ENV'
-    | 'CORS_ALLOWED_ORIGINS'
-    | 'TRUST_PROXY_HOPS'
-    | 'JWT_ACCESS_SECRET'
-    | 'FRONTEND_URL'
-    | 'GOOGLE_DRIVE_API_KEY'
+    'NODE_ENV' | 'CORS_ALLOWED_ORIGINS' | 'TRUST_PROXY_HOPS' | 'JWT_ACCESS_SECRET' | 'FRONTEND_URL'
   >;
   database: Database;
   logger: Logger;
@@ -123,9 +118,7 @@ export function createApp(dependencies: AppDependencies): Express {
   api.use(createAnnouncementsRouter({ database, authenticate, currentTime }));
   api.use(createFinanceRouter({ database, authenticate, currentTime }));
   api.use(createSermonsRouter({ database, authenticate }));
-  api.use(
-    createGalleryRouter({ database, authenticate, driveApiKey: environment.GOOGLE_DRIVE_API_KEY }),
-  );
+  api.use(createGalleryRouter({ database, authenticate }));
   api.use(createPrayerRequestsRouter({ database, authenticate, currentTime }));
   app.use(API_PREFIX, api);
 
