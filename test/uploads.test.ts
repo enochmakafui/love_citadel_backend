@@ -2,6 +2,7 @@ import request from 'supertest';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { StaffRole } from '../src/generated/prisma/enums.js';
+import { createUnavailableStorage, type FileStorage } from '../src/lib/file-storage.js';
 import {
   createSignedInStaff,
   createTestDatabase,
@@ -44,6 +45,56 @@ describe('POST /api/uploads', () => {
     const served = await request(app).get(url).buffer(true);
     expect(served.status).toBe(200);
     expect(Buffer.compare(z.instanceof(Buffer).parse(served.body), TINY_WEBP)).toBe(0);
+  });
+
+  it('hands back the address the storage chose, and a record can keep it', async () => {
+    const driveAddress = 'https://lh3.googleusercontent.com/d/driveFileId0001';
+    const driveStorage: FileStorage = {
+      save: () => Promise.resolve(driveAddress),
+      remove: () => Promise.resolve(),
+    };
+    const { authorization } = await createSignedInStaff(database, { role: StaffRole.SECRETARY });
+    const app = await startTestApp(database, { fileStorage: driveStorage });
+
+    const upload = await request(app)
+      .post('/api/uploads?folder=events')
+      .set('Authorization', authorization)
+      .set('Content-Type', 'image/webp')
+      .send(TINY_WEBP);
+    const event = await request(app)
+      .post('/api/events')
+      .set('Authorization', authorization)
+      .send({
+        title: 'Youth Camp',
+        description: 'Three days of worship.',
+        category: null,
+        startDate: '2026-12-18',
+        endDate: null,
+        startTime: null,
+        endTime: null,
+        venue: 'Church auditorium',
+        imageUrl: uploadResponseSchema.parse(upload.body).url,
+        isPublished: false,
+      });
+
+    expect(upload.status).toBe(201);
+    expect(uploadResponseSchema.parse(upload.body).url).toBe(driveAddress);
+    expect(event.status).toBe(201);
+    expect(z.object({ imageUrl: z.string() }).parse(event.body).imageUrl).toBe(driveAddress);
+  });
+
+  it('answers 503 instead of writing to the server when storage is not set up', async () => {
+    const { authorization } = await createSignedInStaff(database, { role: StaffRole.MEDIA_HEAD });
+    const app = await startTestApp(database, { fileStorage: createUnavailableStorage() });
+
+    const response = await request(app)
+      .post('/api/uploads?folder=gallery')
+      .set('Authorization', authorization)
+      .set('Content-Type', 'image/webp')
+      .send(TINY_WEBP);
+
+    expect(response.status).toBe(503);
+    expect(readErrorResponse(response.body).message).toBe('File uploads are not set up yet.');
   });
 
   it('checks the real file type, not the name or Content-Type', async () => {

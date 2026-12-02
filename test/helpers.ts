@@ -56,7 +56,11 @@ export function createRecordingLinkSender() {
 export type TestAppOptions = Partial<
   Pick<
     AppDependencies,
-    'passwordSetupLinkSender' | 'currentTime' | 'authRateLimits' | 'publicFormRateLimit'
+    | 'passwordSetupLinkSender'
+    | 'currentTime'
+    | 'authRateLimits'
+    | 'publicFormRateLimit'
+    | 'fileStorage'
   >
 >;
 
@@ -101,7 +105,7 @@ export async function startTestApp(
       logger: silentLogger,
       passwordSetupLinkSender:
         options.passwordSetupLinkSender ?? createRecordingLinkSender().sender,
-      fileStorage: createLocalDiskStorage(uploadsDirectory),
+      fileStorage: options.fileStorage ?? createLocalDiskStorage(uploadsDirectory),
       uploadsDirectory,
       ...(options.currentTime === undefined ? {} : { currentTime: options.currentTime }),
       ...(options.authRateLimits === undefined ? {} : { authRateLimits: options.authRateLimits }),

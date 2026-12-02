@@ -22,18 +22,21 @@ set `SEED_ADMIN_PASSWORD`; otherwise the seed prints a set-password link.
 
 ## Environment
 
-| Variable               | Required | What it is                                                   |
-| ---------------------- | -------- | ------------------------------------------------------------ |
-| `NODE_ENV`             | yes      | `development`, `test` or `production`                        |
-| `PORT`                 | yes      | 8080 locally                                                 |
-| `DATABASE_URL`         | yes      | Postgres connection string; tables live in the `app` schema  |
-| `CORS_ALLOWED_ORIGINS` | yes      | comma-separated browser origins                              |
-| `TRUST_PROXY_HOPS`     | no       | reverse proxies in front of the API (for per-IP rate limits) |
-| `JWT_ACCESS_SECRET`    | yes      | 32+ characters                                               |
-| `FRONTEND_URL`         | yes      | where set-password links point                               |
-| `LOG_LEVEL`            | no       | pino level, default `info`                                   |
-| `UPLOADS_DIRECTORY`    | no       | folder for uploaded photos and receipts, default `uploads`   |
-| `SEED_ADMIN_*`         | no       | used by `npm run db:seed` only                               |
+| Variable                     | Required | What it is                                                                     |
+| ---------------------------- | -------- | ------------------------------------------------------------------------------ |
+| `NODE_ENV`                   | yes      | `development`, `test` or `production`                                          |
+| `PORT`                       | yes      | 8080 locally                                                                   |
+| `DATABASE_URL`               | yes      | Postgres connection string; tables live in the `app` schema                    |
+| `CORS_ALLOWED_ORIGINS`       | yes      | comma-separated browser origins                                                |
+| `TRUST_PROXY_HOPS`           | no       | reverse proxies in front of the API (for per-IP rate limits)                   |
+| `JWT_ACCESS_SECRET`          | yes      | 32+ characters                                                                 |
+| `FRONTEND_URL`               | yes      | where set-password links point                                                 |
+| `LOG_LEVEL`                  | no       | pino level, default `info`                                                     |
+| `GOOGLE_DRIVE_CLIENT_ID`     | no*      | Google OAuth client id for the file storage (see "File storage")               |
+| `GOOGLE_DRIVE_CLIENT_SECRET` | no*      | its secret                                                                     |
+| `GOOGLE_DRIVE_REFRESH_TOKEN` | no*      | refresh token of the church's Google account                                   |
+| `UPLOADS_DIRECTORY`          | no       | local development only: where files go without Google Drive, default `uploads` |
+| `SEED_ADMIN_*`               | no       | used by `npm run db:seed` only                                                 |
 
 ## API
 
@@ -88,8 +91,39 @@ is written for people. Responses match the frontend's `src/types/*.ts`.
 | `POST /api/public/prayer-requests`      | anyone                 | private; anonymous keeps no name; rate-limited             |
 | `POST /api/public/contact`              | anyone                 | rate-limited                                               |
 
-Uploaded files are kept on local disk in `UPLOADS_DIRECTORY` (back it up with the database) until
-cloud storage is chosen; `src/lib/file-storage.ts` is the only place that changes when it is. The
-"stay signed in" cookie is httpOnly, `SameSite=Strict`, limited to `/api/auth` and `Secure` in
+## File storage
+
+Uploaded photos, receipts and flyers are saved in the church's **Google Drive**, in a folder named
+"Love Citadel Uploads" that the API creates. The database keeps only the file's address
+(`https://lh3.googleusercontent.com/d/<id>` for pictures, a Drive viewer link for PDFs), so nothing is
+written to the server and nothing is lost on a redeploy. Each file is shared as "anyone with the
+link can view", because the website shows them to visitors. Deleting a record, or replacing its
+picture, also deletes the file from Drive. Records only accept addresses this API produced.
+
+- Set all three Google settings or none. With none: development keeps files in
+  `UPLOADS_DIRECTORY`, and **production answers 503 "File uploads are not set up yet."** (it never
+  writes to the server's disk). `src/lib/create-file-storage.ts` makes that choice.
+
+### Getting the three values (once)
+
+1. In the [Google Cloud console](https://console.cloud.google.com/) create a project and enable
+   the **Google Drive API**.
+2. **OAuth consent screen**: user type External, fill the app name and your email. Under
+   "Audience" set the publishing status to **In production**. While it is "Testing", Google
+   expires the refresh token after 7 days. The permission used (`drive.file`) needs no Google review.
+3. **Credentials, Create credentials, OAuth client ID**: type "Web application", with the
+   authorised redirect URI `https://developers.google.com/oauthplayground`. Copy the client id
+   and secret.
+4. Open the [OAuth Playground](https://developers.google.com/oauthplayground). In its settings
+   (gear), tick "Use your own OAuth credentials" and paste the client id and secret. In step 1
+   enter the scope `https://www.googleapis.com/auth/drive.file`, authorise **while signed in as
+   the church's Google account** (click through the "unverified app" warning: Advanced, then
+   continue), then "Exchange authorization code for tokens" and copy the **Refresh token**.
+5. Put the three values in the host's environment (Render: Environment) and redeploy.
+
+The files use that Google account's storage quota. Anyone who has a file's address can open it, so
+treat receipts accordingly.
+
+The "stay signed in" cookie is httpOnly, `SameSite=Strict`, limited to `/api/auth` and `Secure` in
 production, so the frontend and API must be served from the same site (the frontend's `/api`
 rewrite).

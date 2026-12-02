@@ -9,21 +9,24 @@ this document adds the request and response shapes, the auth flow and the traps.
 - **JSON in, JSON out.** Send `Content-Type: application/json`. Bodies over 100 KB are refused.
   The one exception is file upload (raw bytes, see [Uploads](#uploads)).
 
-## 1. Read this first: three production traps
+## 1. Read this first: production notes
 
-These are not bugs in your code. They come from how the API is deployed, and they decide whether
-sign-in survives a page reload.
+These come from how the API is deployed, and they decide whether sign-in survives a page reload.
 
-### 1.1 Make the browser see one origin (proxy `/api`)
+### 1.1 The browser must see one origin (the `/api` proxy)
 
 The frontend and the API are on different sites in production (for example `*.vercel.app` and
 `onrender.com`). Three things then break at once:
 
-| What                                                             | Why it breaks cross-site                                                                     |
-| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| The refresh cookie `lc_refresh` is `HttpOnly; SameSite=Strict; Path=/api/auth` | Browsers never send a `SameSite=Strict` cookie on a cross-site request, so reload-login fails. |
-| CORS answers with an origin allowlist but **no** `Access-Control-Allow-Credentials` | `fetch(..., { credentials: 'include' })` is rejected by the browser.                         |
-| Helmet sends `Cross-Origin-Resource-Policy: same-origin`         | `<img src="https://…onrender.com/api/files/…">` on another origin is blocked.                |
+| What                                                                                | Why it breaks cross-site                                                                       |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| The refresh cookie `lc_refresh` is `HttpOnly; SameSite=Strict; Path=/api/auth`      | Browsers never send a `SameSite=Strict` cookie on a cross-site request, so reload-login fails. |
+| CORS answers with an origin allowlist but **no** `Access-Control-Allow-Credentials` | `fetch(..., { credentials: 'include' })` is rejected by the browser.                           |
+| Helmet sends `Cross-Origin-Resource-Policy: same-origin`                            | `<img src="https://…onrender.com/api/files/…">` on another origin is blocked.                  |
+
+**Already done:** the frontend repo has a `vercel.json` that forwards `/api/*` to Render (and
+falls back to `index.html` for client routes). Keep it; without it sign-in will not survive a
+reload. The rest of this subsection explains why, and how to do the same on another host.
 
 **The fix needs no backend change:** make the browser talk to your own host, and let that host
 forward `/api/*` to Render. Then the cookie, CORS and images are all same-origin, exactly like the
@@ -40,12 +43,13 @@ app. Use `VITE_API_BASE_URL` only if it is empty in production and local dev.
 Also: `CORS_ALLOWED_ORIGINS` on Render must list the frontend origin (comma separated, no trailing
 slash) for any call that is not proxied.
 
-### 1.2 Uploaded files are lost on redeploy
+### 1.2 Uploaded files live in Google Drive
 
-Uploads (gallery photos, event and announcement images, receipts) are written to the server's
-local disk. Render's disk is erased on every deploy unless a persistent disk is attached and
-`UPLOADS_DIRECTORY` points into it. Until cloud storage is chosen, treat uploads in production as
-temporary, or attach a disk before real use.
+Files are **not** stored on the server. The API saves each upload in the church's Google Drive and
+returns the file's public address, which the record keeps in the database. Nothing is lost when
+the API redeploys. Until the three `GOOGLE_DRIVE_*` settings are on Render, every upload answers
+`503 "File uploads are not set up yet."`, so show that message and let the person save the
+record without a file.
 
 ### 1.3 New staff cannot receive their set-password email yet
 
@@ -61,20 +65,24 @@ and pass links on by hand.
 Every error has the same flat body. Show `message` to people as-is; it is written for them.
 
 ```json
-{ "code": "validation_failed", "message": "email: Enter a valid email address.", "details": { "issues": [{ "path": "email", "message": "Enter a valid email address." }] } }
+{
+  "code": "validation_failed",
+  "message": "email: Enter a valid email address.",
+  "details": { "issues": [{ "path": "email", "message": "Enter a valid email address." }] }
+}
 ```
 
-| `code`                | HTTP | Meaning                                                              |
-| --------------------- | ---- | -------------------------------------------------------------------- |
-| `validation_failed`   | 400  | Bad input. `details.issues[]` names each field (`path`, `message`).  |
-| `unauthenticated`     | 401  | Missing, expired or revoked token. Try refresh once, then sign in.   |
-| `forbidden`           | 403  | Signed in, but the role lacks the permission.                        |
-| `not_found`           | 404  | No such record, or an unknown route.                                 |
+| `code`                | HTTP | Meaning                                                                                            |
+| --------------------- | ---- | -------------------------------------------------------------------------------------------------- |
+| `validation_failed`   | 400  | Bad input. `details.issues[]` names each field (`path`, `message`).                                |
+| `unauthenticated`     | 401  | Missing, expired or revoked token. Try refresh once, then sign in.                                 |
+| `forbidden`           | 403  | Signed in, but the role lacks the permission.                                                      |
+| `not_found`           | 404  | No such record, or an unknown route.                                                               |
 | `conflict`            | 409  | Duplicate (department name, attendance for same service + date, email, an entry already reversed). |
-| `payload_too_large`   | 413  | Body too big.                                                        |
-| `rate_limited`        | 429  | Too many attempts. Show `message`; do not retry in a loop.           |
-| `service_unavailable` | 503  | Feature not set up (member photo upload) or the database is down.    |
-| `internal_error`      | 500  | Our fault. Show a generic message.                                   |
+| `payload_too_large`   | 413  | Body too big.                                                                                      |
+| `rate_limited`        | 429  | Too many attempts. Show `message`; do not retry in a loop.                                         |
+| `service_unavailable` | 503  | Feature not set up (member photo upload) or the database is down.                                  |
+| `internal_error`      | 500  | Our fault. Show a generic message.                                                                 |
 
 For forms, map `details.issues[].path` to the field. Paths are dotted (`departmentIds.0`).
 `details` is absent on non-validation errors.
@@ -84,7 +92,13 @@ For forms, map `details.issues[].path` to the field. Paths are dotted (`departme
 List routes that return a page take `?page=0&size=20` (`size` 1–100) and answer:
 
 ```ts
-type Page<T> = { content: T[]; totalElements: number; totalPages: number; number: number; size: number };
+type Page<T> = {
+  content: T[];
+  totalElements: number;
+  totalPages: number;
+  number: number;
+  size: number;
+};
 ```
 
 Routes that are **not** paged return a plain array: departments, attendance, events,
@@ -95,11 +109,11 @@ announcements, sermons, users, finance categories, gallery albums, member histor
 | Thing    | Format                                                                                       |
 | -------- | -------------------------------------------------------------------------------------------- |
 | ids      | UUID strings                                                                                 |
-| dates    | `"YYYY-MM-DD"`, Africa/Accra calendar days, no time zone shifting (do not `new Date()` them)  |
+| dates    | `"YYYY-MM-DD"`, Africa/Accra calendar days, no time zone shifting (do not `new Date()` them) |
 | times    | `"HH:mm"` 24-hour                                                                            |
 | instants | ISO 8601 UTC (`createdAt`, `updatedAt`, `publishedAt`); convert for display                  |
 | money    | **whole pesewas** (integer). GH₵ 12.50 is `1250`. Never send decimals                        |
-| phones   | send any common form (`024 123 4567`, `+233 24…`); stored and returned as `+233241234567`   |
+| phones   | send any common form (`024 123 4567`, `+233 24…`); stored and returned as `+233241234567`    |
 
 ### Request bodies are strict about missing keys
 
@@ -120,7 +134,9 @@ plus an `HttpOnly` **refresh cookie** the browser handles by itself.
 
 ```ts
 type AuthUser = {
-  id: string; fullName: string; email: string;
+  id: string;
+  fullName: string;
+  email: string;
   role: 'PASTOR' | 'SECRETARY' | 'TREASURER' | 'MEDIA_HEAD' | 'DEPARTMENT_LEADER' | 'SYSTEM_ADMIN';
   extraPermissions: Permission[];
 };
@@ -151,19 +167,22 @@ async function refresh(): Promise<boolean> {
       accessToken = body.accessToken;
       return true;
     })
-    .finally(() => { refreshing = null; });
+    .finally(() => {
+      refreshing = null;
+    });
   return refreshing;
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const send = () => fetch(path, {
-    ...init,
-    headers: {
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-      ...init.headers,
-    },
-  });
+  const send = () =>
+    fetch(path, {
+      ...init,
+      headers: {
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        ...init.headers,
+      },
+    });
   let response = await send();
   if (response.status === 401 && !path.startsWith('/api/auth/') && (await refresh())) {
     response = await send();
@@ -180,40 +199,64 @@ On login and set-password failures the message is deliberately the same for ever
 
 ### Auth routes
 
-| Route                       | Body                 | Success                         | Notes                                                                    |
-| --------------------------- | -------------------- | ------------------------------- | ------------------------------------------------------------------------ |
-| `POST /api/auth/login`      | `{ email, password }` | `200 { accessToken, user }`    | 10 attempts / 15 min per IP. Email is case-insensitive.                  |
-| `POST /api/auth/refresh`    | none (cookie)        | `200 { accessToken, user }`     | `401` clears the cookie: go to the sign-in page. 120 / 15 min.           |
-| `POST /api/auth/logout`     | none                 | `204`                           | Bearer required.                                                         |
-| `GET /api/auth/me`          | none                 | `200 AuthUser`                  | Bearer required.                                                         |
-| `POST /api/auth/set-password` | `{ token, password }` | `204`                        | `token` comes from the emailed link `…/set-password?token=…`. Password ≥ the minimum length (the error message says it). One use only; signs out the person's other sessions. 10 / 15 min. Then send them to sign in. |
+| Route                         | Body                  | Success                     | Notes                                                                                                                                                                                                                 |
+| ----------------------------- | --------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/auth/login`        | `{ email, password }` | `200 { accessToken, user }` | 10 attempts / 15 min per IP. Email is case-insensitive.                                                                                                                                                               |
+| `POST /api/auth/refresh`      | none (cookie)         | `200 { accessToken, user }` | `401` clears the cookie: go to the sign-in page. 120 / 15 min.                                                                                                                                                        |
+| `POST /api/auth/logout`       | none                  | `204`                       | Bearer required.                                                                                                                                                                                                      |
+| `GET /api/auth/me`            | none                  | `200 AuthUser`              | Bearer required.                                                                                                                                                                                                      |
+| `POST /api/auth/set-password` | `{ token, password }` | `204`                       | `token` comes from the emailed link `…/set-password?token=…`. Password ≥ the minimum length (the error message says it). One use only; signs out the person's other sessions. 10 / 15 min. Then send them to sign in. |
 
 ## 4. Public website endpoints (no sign-in)
 
 No token. They return **published content only**; no parameter can widen that. All `limit`
 parameters are 1–50, default 20.
 
-| Route                           | Query                         | Response                                                                                            |
-| ------------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- |
-| `GET /api/public/events`        | `when=upcoming\|past` (required), `limit` | `PublicEvent[]`                                                                          |
-| `GET /api/public/announcements` | `limit`                       | `PublicAnnouncement[]`                                                                              |
-| `GET /api/public/sermons`       | `limit`                       | `PublicSermon[]`                                                                                    |
-| `GET /api/public/gallery`       | `limit`                       | `PublicPhoto[]`                                                                                     |
-| `POST /api/public/prayer-requests` | body below                 | `201 { received: true }`                                                                            |
-| `POST /api/public/contact`      | body below                    | `201 { received: true }`                                                                            |
+| Route                              | Query                                     | Response                 |
+| ---------------------------------- | ----------------------------------------- | ------------------------ |
+| `GET /api/public/events`           | `when=upcoming\|past` (required), `limit` | `PublicEvent[]`          |
+| `GET /api/public/announcements`    | `limit`                                   | `PublicAnnouncement[]`   |
+| `GET /api/public/sermons`          | `limit`                                   | `PublicSermon[]`         |
+| `GET /api/public/gallery`          | `limit`                                   | `PublicPhoto[]`          |
+| `POST /api/public/prayer-requests` | body below                                | `201 { received: true }` |
+| `POST /api/public/contact`         | body below                                | `201 { received: true }` |
 
 ```ts
 type PublicEvent = {
-  id: string; title: string; description: string; category: string | null;
-  startDate: string; endDate: string | null; startTime: string | null; endTime: string | null;
-  venue: string; imageUrl: string | null;
+  id: string;
+  title: string;
+  description: string;
+  category: string | null;
+  startDate: string;
+  endDate: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  venue: string;
+  imageUrl: string | null;
 };
-type PublicAnnouncement = { id: string; title: string; content: string; imageUrl: string | null; publishedAt: string | null };
+type PublicAnnouncement = {
+  id: string;
+  title: string;
+  content: string;
+  imageUrl: string | null;
+  publishedAt: string | null;
+};
 type PublicSermon = {
-  id: string; title: string; preacher: string | null; preachedOn: string;
-  platform: 'YOUTUBE' | 'FACEBOOK'; url: string; isLivestream: boolean;
+  id: string;
+  title: string;
+  preacher: string | null;
+  preachedOn: string;
+  platform: 'YOUTUBE' | 'FACEBOOK';
+  url: string;
+  isLivestream: boolean;
 };
-type PublicPhoto = { id: string; imageUrl: string; thumbnailUrl: string | null; caption: string | null; album: string | null };
+type PublicPhoto = {
+  id: string;
+  imageUrl: string;
+  thumbnailUrl: string | null;
+  caption: string | null;
+  album: string | null;
+};
 ```
 
 `upcoming` is sorted soonest first and stays upcoming through the event's last day; `past` is
@@ -240,7 +283,7 @@ Both forms share a limit of **5 per hour per IP** (`429`, message is ready to sh
 | `members.import`       |        |     ✓     |           |            |             |              |
 | `attendance.view`      |   ✓    |     ✓     |           |            |             |              |
 | `attendance.manage`    |        |     ✓     |           |            |             |              |
-| `departments.view`     |   ✓    |     ✓     |           |            |  ✓ (own)    |              |
+| `departments.view`     |   ✓    |     ✓     |           |            |   ✓ (own)   |              |
 | `departments.manage`   |        |     ✓     |           |            |             |              |
 | `finance.view`         |   ✓    |           |     ✓     |            |             |              |
 | `finance.record`       |        |           |     ✓     |            |             |              |
@@ -273,45 +316,68 @@ never assume it exists.
 ```ts
 type DashboardSummary = {
   members?: { total: number; newThisMonth: number; byCategory: Record<MembershipCategory, number> };
-  departments?: { total: number; active: number; list: { id: string; name: string; memberCount: number }[] };
-  attendance?: { recent: { date: string; serviceName: string; total: number; firstTimeVisitors: number }[] };
-  events?: { upcoming: { id: string; title: string; startDate: string; startTime: string | null; venue: string }[] };
-  finance?: { incomePesewas: number; expensePesewas: number };   // this month
+  departments?: {
+    total: number;
+    active: number;
+    list: { id: string; name: string; memberCount: number }[];
+  };
+  attendance?: {
+    recent: { date: string; serviceName: string; total: number; firstTimeVisitors: number }[];
+  };
+  events?: {
+    upcoming: {
+      id: string;
+      title: string;
+      startDate: string;
+      startTime: string | null;
+      venue: string;
+    }[];
+  };
+  finance?: { incomePesewas: number; expensePesewas: number }; // this month
   users?: { total: number; active: number };
 };
 ```
 
 ### Members
 
-| Route                          | Permission        | Notes                                                           |
-| ------------------------------ | ----------------- | --------------------------------------------------------------- |
-| `GET /api/members`             | `members.view`    | `?search&category&departmentId&page&size` → `Page<Member>`. `search` matches name, phone, email. Sorted by name. |
-| `POST /api/members`            | `members.manage`  | `MemberInput` → `201 Member`                                    |
-| `PUT /api/members/:id`         | `members.manage`  | Full `MemberInput` (not a patch) → `Member`. Each changed field is written to the member's history. |
-| `GET /api/members/:id/history` | `members.view`    | `MemberHistoryEntry[]`, newest first                            |
-| `POST /api/members/:id/photo`  | `members.manage`  | Always `503` for now ("Photo uploads are not set up yet"). Save the member without a photo and show the message. |
+| Route                          | Permission       | Notes                                                                                                            |
+| ------------------------------ | ---------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `GET /api/members`             | `members.view`   | `?search&category&departmentId&page&size` → `Page<Member>`. `search` matches name, phone, email. Sorted by name. |
+| `POST /api/members`            | `members.manage` | `MemberInput` → `201 Member`                                                                                     |
+| `PUT /api/members/:id`         | `members.manage` | Full `MemberInput` (not a patch) → `Member`. Each changed field is written to the member's history.              |
+| `GET /api/members/:id/history` | `members.view`   | `MemberHistoryEntry[]`, newest first                                                                             |
+| `POST /api/members/:id/photo`  | `members.manage` | Always `503` for now ("Photo uploads are not set up yet"). Save the member without a photo and show the message. |
 
 ```ts
 type MembershipCategory = 'FULL_MEMBER' | 'NEW_CONVERT' | 'INACTIVE';
 type MemberInput = {
-  fullName: string;                        // 2–120
+  fullName: string; // 2–120
   gender: 'MALE' | 'FEMALE';
   dateOfBirth: string | null;
   phone: string | null;
   email: string | null;
-  address: string | null;                  // ≤300
-  occupation: string | null;               // ≤120
+  address: string | null; // ≤300
+  occupation: string | null; // ≤120
   maritalStatus: 'SINGLE' | 'MARRIED' | 'WIDOWED' | 'DIVORCED' | null;
-  dateJoined: string;                      // required
+  dateJoined: string; // required
   emergencyContactName: string | null;
   emergencyContactPhone: string | null;
   category: MembershipCategory;
-  departmentIds: string[];                 // ids from GET /api/departments, ≤20, may be []
+  departmentIds: string[]; // ids from GET /api/departments, ≤20, may be []
 };
 type Member = Omit<MemberInput, 'departmentIds'> & {
-  id: string; departments: { id: string; name: string }[]; photoUrl: string | null;
+  id: string;
+  departments: { id: string; name: string }[];
+  photoUrl: string | null;
 };
-type MemberHistoryEntry = { id: string; field: string; oldValue: string | null; newValue: string | null; changedBy: string; changedAt: string };
+type MemberHistoryEntry = {
+  id: string;
+  field: string;
+  oldValue: string | null;
+  newValue: string | null;
+  changedBy: string;
+  changedAt: string;
+};
 ```
 
 Removing a member from a department also clears them as that department's leader.
@@ -331,39 +397,74 @@ earlier row) and invalid rows are skipped, never overwritten.
 
 ```ts
 type ImportResult = {
-  rows: { row: number; fullName: string; status: 'ready' | 'duplicate' | 'invalid'; messages: string[] }[]; // row is 1-based
-  readyCount: number; duplicateCount: number; invalidCount: number;
-  createdCount: number;   // 0 on a preview
+  rows: {
+    row: number;
+    fullName: string;
+    status: 'ready' | 'duplicate' | 'invalid';
+    messages: string[];
+  }[]; // row is 1-based
+  readyCount: number;
+  duplicateCount: number;
+  invalidCount: number;
+  createdCount: number; // 0 on a preview
 };
 ```
 
 ### Departments
 
-| Route                              | Permission           | Notes                                          |
-| ---------------------------------- | -------------------- | ---------------------------------------------- |
-| `GET /api/departments`             | `departments.view`   | `Department[]` by name; leaders see only their own |
-| `GET /api/departments/:id/members` | `departments.view`   | `{ id, fullName, phone }[]`                    |
-| `POST /api/departments`            | `departments.manage` | `DepartmentInput` → `201`. `leaderMemberId` must be `null` on create |
+| Route                              | Permission           | Notes                                                                     |
+| ---------------------------------- | -------------------- | ------------------------------------------------------------------------- |
+| `GET /api/departments`             | `departments.view`   | `Department[]` by name; leaders see only their own                        |
+| `GET /api/departments/:id/members` | `departments.view`   | `{ id, fullName, phone }[]`                                               |
+| `POST /api/departments`            | `departments.manage` | `DepartmentInput` → `201`. `leaderMemberId` must be `null` on create      |
 | `PUT /api/departments/:id`         | `departments.manage` | `DepartmentInput`; the leader must already be a member of this department |
 
 ```ts
-type DepartmentInput = { name: string /* 2–80 */; description: string /* ≤500, "" allowed */; leaderMemberId: string | null; active: boolean };
-type Department = { id: string; name: string; description: string; leaderMemberId: string | null; leaderName: string | null; memberCount: number; active: boolean };
+type DepartmentInput = {
+  name: string /* 2–80 */;
+  description: string /* ≤500, "" allowed */;
+  leaderMemberId: string | null;
+  active: boolean;
+};
+type Department = {
+  id: string;
+  name: string;
+  description: string;
+  leaderMemberId: string | null;
+  leaderName: string | null;
+  memberCount: number;
+  active: boolean;
+};
 ```
 
 A duplicate name is `409`. There is no delete: set `active: false`.
 
 ### Attendance (head counts only)
 
-| Route                       | Permission          | Notes                                                     |
-| --------------------------- | ------------------- | --------------------------------------------------------- |
-| `GET /api/attendance`       | `attendance.view`   | `?serviceName&from&to` (dates), newest first, not paged   |
-| `POST /api/attendance`      | `attendance.manage` | `AttendanceInput` → `201`. **One record per service + date**, else `409` |
-| `PUT /api/attendance/:id`   | `attendance.manage` | `AttendanceInput & { reason }` (3–300). The old figures are kept with the reason |
+| Route                     | Permission          | Notes                                                                            |
+| ------------------------- | ------------------- | -------------------------------------------------------------------------------- |
+| `GET /api/attendance`     | `attendance.view`   | `?serviceName&from&to` (dates), newest first, not paged                          |
+| `POST /api/attendance`    | `attendance.manage` | `AttendanceInput` → `201`. **One record per service + date**, else `409`         |
+| `PUT /api/attendance/:id` | `attendance.manage` | `AttendanceInput & { reason }` (3–300). The old figures are kept with the reason |
 
 ```ts
-type AttendanceInput = { serviceName: string; date: string; total: number; firstTimeVisitors: number; notes: string | null };
-type AttendanceRecord = { id: string; serviceName: string; date: string; total: number; firstTimeVisitors: number; notes: string | null; recordedBy: string; corrected: boolean };
+type AttendanceInput = {
+  serviceName: string;
+  date: string;
+  total: number;
+  firstTimeVisitors: number;
+  notes: string | null;
+};
+type AttendanceRecord = {
+  id: string;
+  serviceName: string;
+  date: string;
+  total: number;
+  firstTimeVisitors: number;
+  notes: string | null;
+  recordedBy: string;
+  corrected: boolean;
+};
 ```
 
 `firstTimeVisitors` is **part of** `total`, so it cannot exceed it. Dates cannot be in the future.
@@ -371,33 +472,47 @@ There is no per-person attendance.
 
 ### Finance (append-only)
 
-| Route                                | Permission       | Notes                                                       |
-| ------------------------------------ | ---------------- | ----------------------------------------------------------- |
-| `GET /api/finance/categories`        | `finance.view`   | active categories `{ id, name, kind }[]`                    |
-| `GET /api/finance/entries`           | `finance.view`   | `?from&to&kind&categoryId&page&size` → `Page<FinanceEntry>` |
-| `GET /api/finance/summary`           | `finance.view`   | `?from&to`                                                  |
-| `POST /api/finance/entries`          | `finance.record` | `FinanceEntryInput` → `201 FinanceEntry`                    |
-| `POST /api/finance/entries/:id/reverse` | `finance.record` | `{ reason }` (3–300) → `201` the reversal entry          |
+| Route                                   | Permission       | Notes                                                       |
+| --------------------------------------- | ---------------- | ----------------------------------------------------------- |
+| `GET /api/finance/categories`           | `finance.view`   | active categories `{ id, name, kind }[]`                    |
+| `GET /api/finance/entries`              | `finance.view`   | `?from&to&kind&categoryId&page&size` → `Page<FinanceEntry>` |
+| `GET /api/finance/summary`              | `finance.view`   | `?from&to`                                                  |
+| `POST /api/finance/entries`             | `finance.record` | `FinanceEntryInput` → `201 FinanceEntry`                    |
+| `POST /api/finance/entries/:id/reverse` | `finance.record` | `{ reason }` (3–300) → `201` the reversal entry             |
 
 ```ts
 type FinanceEntryInput = {
   kind: 'INCOME' | 'EXPENSE';
-  categoryId: string;            // must be an active category of the same kind
-  amountPesewas: number;         // integer ≥ 1
-  entryDate: string;             // not in the future
-  description: string;           // ≤500, "" allowed
-  receiptUrl: string | null;     // from POST /api/uploads?folder=receipts
+  categoryId: string; // must be an active category of the same kind
+  amountPesewas: number; // integer ≥ 1
+  entryDate: string; // not in the future
+  description: string; // ≤500, "" allowed
+  receiptUrl: string | null; // from POST /api/uploads?folder=receipts
 };
 type FinanceEntry = {
-  id: string; kind: 'INCOME' | 'EXPENSE'; categoryId: string; categoryName: string;
-  amountPesewas: number; entryDate: string; description: string; receiptUrl: string | null;
-  recordedBy: string; createdAt: string;
-  reversesEntryId: string | null;     // set on a reversal entry
-  reversedByEntryId: string | null;   // set on an entry that was reversed
+  id: string;
+  kind: 'INCOME' | 'EXPENSE';
+  categoryId: string;
+  categoryName: string;
+  amountPesewas: number;
+  entryDate: string;
+  description: string;
+  receiptUrl: string | null;
+  recordedBy: string;
+  createdAt: string;
+  reversesEntryId: string | null; // set on a reversal entry
+  reversedByEntryId: string | null; // set on an entry that was reversed
 };
 type FinanceSummary = {
-  incomePesewas: number; expensePesewas: number; netMovementPesewas: number;
-  byCategory: { categoryId: string; name: string; kind: 'INCOME' | 'EXPENSE'; totalPesewas: number }[];
+  incomePesewas: number;
+  expensePesewas: number;
+  netMovementPesewas: number;
+  byCategory: {
+    categoryId: string;
+    name: string;
+    kind: 'INCOME' | 'EXPENSE';
+    totalPesewas: number;
+  }[];
 };
 ```
 
@@ -410,35 +525,53 @@ reversed pairs clearly. Label `netMovementPesewas` **"Net Financial Movement"**,
 Each has the same four routes: `GET /api/<x>` (list, not paged, includes drafts), `POST`
 (→ `201`), `PUT /api/<x>/:id` (full body), `DELETE /api/<x>/:id` (→ `204`).
 
-| Resource            | Path                | Permission             |
-| ------------------- | ------------------- | ---------------------- |
-| Events              | `/api/events`       | `events.manage`        |
-| Announcements       | `/api/announcements` | `announcements.manage` |
-| Sermons             | `/api/sermons`      | `siteContent.manage`   |
+| Resource      | Path                 | Permission             |
+| ------------- | -------------------- | ---------------------- |
+| Events        | `/api/events`        | `events.manage`        |
+| Announcements | `/api/announcements` | `announcements.manage` |
+| Sermons       | `/api/sermons`       | `siteContent.manage`   |
 
 ```ts
 type EventInput = {
-  title: string; description: string /* ≤4000 */; category: string | null;
-  startDate: string; endDate: string | null /* ≥ startDate */;
-  startTime: string | null; endTime: string | null /* needs a startTime */;
-  venue: string; imageUrl: string | null /* from /uploads?folder=events */; isPublished: boolean;
+  title: string;
+  description: string /* ≤4000 */;
+  category: string | null;
+  startDate: string;
+  endDate: string | null /* ≥ startDate */;
+  startTime: string | null;
+  endTime: string | null /* needs a startTime */;
+  venue: string;
+  imageUrl: string | null /* from /uploads?folder=events */;
+  isPublished: boolean;
 };
 type StaffEvent = EventInput & { id: string; createdBy: string; updatedAt: string };
 
 type AnnouncementInput = {
-  title: string; content: string; imageUrl: string | null /* folder=announcements */;
-  isPublic: boolean;      // false = internal, never on the website
-  isPublished: boolean;   // false = draft
+  title: string;
+  content: string;
+  imageUrl: string | null /* folder=announcements */;
+  isPublic: boolean; // false = internal, never on the website
+  isPublished: boolean; // false = draft
 };
 type StaffAnnouncement = {
-  id: string; title: string; content: string; imageUrl: string | null;
-  isPublic: boolean; isPublished: boolean; publishedAt: string | null; createdBy: string; updatedAt: string;
+  id: string;
+  title: string;
+  content: string;
+  imageUrl: string | null;
+  isPublic: boolean;
+  isPublished: boolean;
+  publishedAt: string | null;
+  createdBy: string;
+  updatedAt: string;
 };
 
 type SermonInput = {
-  title: string; preacher: string | null; preachedOn: string;
-  url: string;            // https YouTube or Facebook link only; platform is detected from it
-  isLivestream: boolean; isPublished: boolean;
+  title: string;
+  preacher: string | null;
+  preachedOn: string;
+  url: string; // https YouTube or Facebook link only; platform is detected from it
+  isLivestream: boolean;
+  isPublished: boolean;
 };
 type StaffSermon = SermonInput & { id: string; platform: 'YOUTUBE' | 'FACEBOOK' };
 ```
@@ -449,13 +582,13 @@ Replacing or deleting a record removes its old uploaded image from the server.
 
 ### Gallery
 
-| Route                      | Permission       | Notes                                                              |
-| -------------------------- | ---------------- | ------------------------------------------------------------------ |
-| `GET /api/gallery`         | `gallery.manage` | `?album&page&size` → `Page<StaffGalleryPhoto>`                     |
-| `GET /api/gallery/albums`  | `gallery.manage` | `string[]` of album names                                          |
-| `POST /api/gallery`        | `gallery.manage` | `{ imageUrl, thumbnailUrl, caption, album, isPublished }` → `201`  |
-| `PUT /api/gallery/:id`     | `gallery.manage` | `{ caption, album, isPublished }` (the image itself cannot change) |
-| `DELETE /api/gallery/:id`  | `gallery.manage` | `204`; removes both files                                          |
+| Route                     | Permission       | Notes                                                              |
+| ------------------------- | ---------------- | ------------------------------------------------------------------ |
+| `GET /api/gallery`        | `gallery.manage` | `?album&page&size` → `Page<StaffGalleryPhoto>`                     |
+| `GET /api/gallery/albums` | `gallery.manage` | `string[]` of album names                                          |
+| `POST /api/gallery`       | `gallery.manage` | `{ imageUrl, thumbnailUrl, caption, album, isPublished }` → `201`  |
+| `PUT /api/gallery/:id`    | `gallery.manage` | `{ caption, album, isPublished }` (the image itself cannot change) |
+| `DELETE /api/gallery/:id` | `gallery.manage` | `204`; removes both files                                          |
 
 Upload the large image and a small thumbnail first (two calls to `/api/uploads?folder=gallery`),
 then `POST /api/gallery` with both urls. Shrink photos in the browser before sending.
@@ -463,27 +596,42 @@ then `POST /api/gallery` with both urls. Shrink photos in the browser before sen
 
 ### Prayer requests (Pastor only)
 
-| Route                                  | Notes                                                                 |
-| -------------------------------------- | --------------------------------------------------------------------- |
-| `GET /api/prayer-requests`             | `?status=unread\|all` (default `unread`), `page`, `size` → `Page` **plus `unreadCount`** |
-| `PUT /api/prayer-requests/:id/read`    | marks read, returns the item; safe to repeat                          |
+| Route                               | Notes                                                                                    |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| `GET /api/prayer-requests`          | `?status=unread\|all` (default `unread`), `page`, `size` → `Page` **plus `unreadCount`** |
+| `PUT /api/prayer-requests/:id/read` | marks read, returns the item; safe to repeat                                             |
 
 ```ts
-type StaffPrayerRequest = { id: string; name: string | null; contact: string | null; request: string; isAnonymous: boolean; createdAt: string; readAt: string | null };
+type StaffPrayerRequest = {
+  id: string;
+  name: string | null;
+  contact: string | null;
+  request: string;
+  isAnonymous: boolean;
+  createdAt: string;
+  readAt: string | null;
+};
 ```
 
 Never put request text in analytics, error reports or `console.log`.
 
 ### Users and roles (`users.manage`: Pastor, System Admin)
 
-| Route                  | Notes                                                                                   |
-| ---------------------- | --------------------------------------------------------------------------------------- |
-| `GET /api/users`       | `StaffUser[]` by name                                                                   |
+| Route                  | Notes                                                                                                                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/users`       | `StaffUser[]` by name                                                                                                                                                                    |
 | `POST /api/users`      | `{ fullName, email, role }` → `201 StaffUser`; the person is emailed a set-password link (see [1.3](#13-new-staff-cannot-receive-their-set-password-email-yet)). Duplicate email → `409` |
-| `PATCH /api/users/:id` | `{ role?, active? }` (at least one). Not yourself (`403`). `active: false` signs them out everywhere at once |
+| `PATCH /api/users/:id` | `{ role?, active? }` (at least one). Not yourself (`403`). `active: false` signs them out everywhere at once                                                                             |
 
 ```ts
-type StaffUser = { id: string; fullName: string; email: string; role: Role; active: boolean; lastSignInAt: string | null };
+type StaffUser = {
+  id: string;
+  fullName: string;
+  email: string;
+  role: Role;
+  active: boolean;
+  lastSignInAt: string | null;
+};
 ```
 
 There is no public registration and no delete; deactivate instead. Nobody but the person sets
@@ -491,10 +639,10 @@ their own password.
 
 ### Reports
 
-| Route                         | Permission                       | Response                                                  |
-| ----------------------------- | -------------------------------- | --------------------------------------------------------- |
-| `GET /api/reports/attendance` | `reports.view` **and** `attendance.view` | `?from&to`                                         |
-| `GET /api/reports/members`    | `reports.view` **and** `members.view`    |                                                    |
+| Route                         | Permission                               | Response   |
+| ----------------------------- | ---------------------------------------- | ---------- |
+| `GET /api/reports/attendance` | `reports.view` **and** `attendance.view` | `?from&to` |
+| `GET /api/reports/members`    | `reports.view` **and** `members.view`    |            |
 
 A Treasurer has `reports.view` but neither of the above, so these two are `403` for them; their
 reports come from `/api/finance/summary`. Build spreadsheet exports in the browser from this data.
@@ -503,7 +651,13 @@ reports come from `/api/finance/summary`. Build spreadsheet exports in the brows
 type AttendanceReport = {
   records: { date: string; serviceName: string; total: number; firstTimeVisitors: number }[]; // oldest first
   totals: { records: number; averageAttendance: number; firstTimeVisitors: number };
-  byService: { serviceName: string; records: number; averageAttendance: number; highestAttendance: number; firstTimeVisitors: number }[];
+  byService: {
+    serviceName: string;
+    records: number;
+    averageAttendance: number;
+    highestAttendance: number;
+    firstTimeVisitors: number;
+  }[];
 };
 type MembersReport = {
   total: number;
@@ -519,9 +673,13 @@ type MembersReport = {
 
 ```ts
 type AuditLogEntry = {
-  id: string; action: AuditAction; entityType: AuditEntityType; entityId: string;
-  actorName: string | null;     // null for things done without a signed-in person (setting a password)
-  details: Record<string, unknown>; createdAt: string;
+  id: string;
+  action: AuditAction;
+  entityType: AuditEntityType;
+  entityId: string;
+  actorName: string | null; // null for things done without a signed-in person (setting a password)
+  details: Record<string, unknown>;
+  createdAt: string;
 };
 ```
 
@@ -545,26 +703,32 @@ Two steps keep every record route plain JSON:
 const response = await fetch(`/api/uploads?folder=gallery`, {
   method: 'POST',
   headers: { Authorization: `Bearer ${accessToken}` },
-  body: file,                      // a File or Blob
+  body: file, // a File or Blob
 });
-const { url } = await response.json();   // "/api/files/gallery/0194….webp"
+const { url } = await response.json(); // "https://lh3.googleusercontent.com/d/1AbC…"
 ```
 
-| `folder`        | Needs                  | Accepts                      |
-| --------------- | ---------------------- | ---------------------------- |
-| `gallery`       | `gallery.manage`       | JPEG, PNG, WebP              |
-| `events`        | `events.manage`        | JPEG, PNG, WebP              |
-| `announcements` | `announcements.manage` | JPEG, PNG, WebP              |
-| `receipts`      | `finance.record`       | JPEG, PNG, WebP, **PDF**     |
+| `folder`        | Needs                  | Accepts                  |
+| --------------- | ---------------------- | ------------------------ |
+| `gallery`       | `gallery.manage`       | JPEG, PNG, WebP          |
+| `events`        | `events.manage`        | JPEG, PNG, WebP          |
+| `announcements` | `announcements.manage` | JPEG, PNG, WebP          |
+| `receipts`      | `finance.record`       | JPEG, PNG, WebP, **PDF** |
 
 - Max **8 MB**. The type is checked from the file's bytes, not its name or `Content-Type`.
-- Records only accept urls this API handed out (`Upload the file again.` otherwise), so you cannot
-  point `imageUrl` at an outside site.
-- `GET /api/files/<folder>/<name>` is public, cached for a year, and never lists folders. Use the
-  returned `url` directly as an `<img src>` (works through the `/api` proxy from
-  [section 1.1](#11-make-the-browser-see-one-origin-proxy-api)).
+- The returned `url` is an absolute Google address, not an `/api/...` path. Use it as-is:
+  - pictures: `https://lh3.googleusercontent.com/d/<id>`, usable directly as an `<img src>`;
+  - PDF receipts: `https://drive.google.com/file/d/<id>/view`, open it in a new tab (it is a
+    viewer page, not an image).
+- If the site sets a Content-Security-Policy, allow `img-src https://lh3.googleusercontent.com`.
+- Records only accept addresses this API produced (`Upload the file again.` otherwise), so you
+  cannot point `imageUrl` at an outside site.
+- Anyone with an address can open the file. Do not put anything private in an upload.
+- `503` means Drive is not set up or Google failed; show the `message`.
+- Replacing a record's picture or deleting the record deletes the old file from Drive for you.
 - An upload that is never attached to a record is not cleaned up. Upload when the user saves,
   not on file-pick.
+- `GET /api/files/...` exists only for local development; do not use it in production.
 
 ## 8. Quick reference
 

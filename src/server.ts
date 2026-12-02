@@ -1,7 +1,7 @@
 import { createApp } from './app.js';
 import { parseEnvironment } from './config/environment.js';
+import { createFileStorage } from './lib/create-file-storage.js';
 import { createDatabase } from './lib/database.js';
-import { createLocalDiskStorage } from './lib/file-storage.js';
 import { createLogger } from './lib/logger.js';
 import { createPasswordSetupLinkSender } from './modules/auth/password-setup.js';
 
@@ -15,7 +15,7 @@ const app = createApp({
   database,
   logger,
   passwordSetupLinkSender: createPasswordSetupLinkSender(environment.NODE_ENV, logger),
-  fileStorage: createLocalDiskStorage(environment.UPLOADS_DIRECTORY),
+  fileStorage: createFileStorage(environment, logger),
   uploadsDirectory: environment.UPLOADS_DIRECTORY,
 });
 
