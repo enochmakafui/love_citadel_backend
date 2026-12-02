@@ -797,17 +797,42 @@ Replacing or deleting a record removes its old uploaded image from the server.
 
 ### Gallery
 
-| Route                     | Permission       | Notes                                                              |
-| ------------------------- | ---------------- | ------------------------------------------------------------------ |
-| `GET /api/gallery`        | `gallery.manage` | `?album&page&size` → `Page<StaffGalleryPhoto>`                     |
-| `GET /api/gallery/albums` | `gallery.manage` | `string[]` of album names                                          |
-| `POST /api/gallery`       | `gallery.manage` | `{ imageUrl, caption, album, isPublished }` → `201`                |
-| `PUT /api/gallery/:id`    | `gallery.manage` | `{ caption, album, isPublished }` (the image itself cannot change) |
-| `DELETE /api/gallery/:id` | `gallery.manage` | `204`; the file stays in Drive                                     |
+| Route                             | Permission       | Notes                                                              |
+| --------------------------------- | ---------------- | ------------------------------------------------------------------ |
+| `GET /api/gallery`                | `gallery.manage` | `?album&page&size` → `Page<StaffGalleryPhoto>`                     |
+| `GET /api/gallery/albums`         | `gallery.manage` | `string[]` of album names                                          |
+| `POST /api/gallery`               | `gallery.manage` | `{ imageUrl, caption, album, isPublished }` → `201`                |
+| `PUT /api/gallery/:id`            | `gallery.manage` | `{ caption, album, isPublished }` (the image itself cannot change) |
+| `DELETE /api/gallery/:id`         | `gallery.manage` | `204`; the file stays in Drive                                     |
+| `POST /api/gallery/import-folder` | `gallery.manage` | whole Drive folder, see below. 10 / hour per IP                    |
 
 `imageUrl` is the photo's Google Drive share link (required). The API saves it as an `<img>` address and
 works out `thumbnailUrl` (a 400px version for the grid) itself, so send only one link.
 `StaffGalleryPhoto = { id, imageUrl, thumbnailUrl, caption, album, isPublished, uploadedBy, createdAt }`.
+
+#### Import a whole Drive folder: `POST /api/gallery/import-folder`
+
+Body: `{ folderUrl, album, caption, isPublished, confirm }`. `folderUrl` is the Drive **folder** link
+(the folder must be shared "Anyone with the link"). Call it with `confirm: false` first to check
+the folder, show the numbers, then again with `confirm: true` to import. Both answer `200`:
+
+```ts
+type FolderImportResult = {
+  found: number; // pictures seen in the folder (at most 200)
+  newCount: number; // not yet in the gallery
+  alreadyAddedCount: number; // skipped, so importing twice never duplicates
+  truncated: boolean; // the folder has more than 200: import again for the rest
+  sampleNames: string[]; // up to 5 new file names, for the preview
+  createdCount: number; // 0 on a preview, newCount after an import
+};
+```
+
+Only JPG, PNG, WebP and GIF files directly inside the folder are imported (not sub-folders, not
+HEIC). Show the API `message` for errors: `400` (not a folder link, a file link, or an empty
+folder), `404` (folder not shared: tells them how), `503` (Google did not answer, or the import is
+"not set up yet" because `GOOGLE_DRIVE_API_KEY` is not set on Render). Suggested screen: a "Whole
+folder" tab beside "Single links" in the add-photos form, with "Check folder" and "Import N photos"
+buttons.
 
 ### Prayer requests (Pastor only)
 

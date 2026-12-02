@@ -6,6 +6,7 @@ import {
   buildDriveViewUrl,
   isDriveFolderLink,
   parseDriveFileId,
+  parseDriveFolderId,
 } from '../src/lib/google-drive-link.js';
 
 const ID = '1AbCdEfGhIjKlMnOpQrStUvWxYz';
@@ -46,6 +47,17 @@ describe('isDriveFolderLink', () => {
     expect(isDriveFolderLink(`https://drive.google.com/drive/u/1/folders/${ID}`)).toBe(true);
     expect(isDriveFolderLink(`https://drive.google.com/file/d/${ID}/view`)).toBe(false);
     expect(isDriveFolderLink('https://example.com/drive/folders/x')).toBe(false);
+  });
+});
+
+describe('parseDriveFolderId', () => {
+  it('reads the folder id from folder links only', () => {
+    expect(parseDriveFolderId(`https://drive.google.com/drive/folders/${ID}?usp=sharing`)).toBe(ID);
+    expect(parseDriveFolderId(`https://drive.google.com/drive/u/1/folders/${ID}`)).toBe(ID);
+    expect(parseDriveFolderId(`https://drive.google.com/file/d/${ID}/view`)).toBeNull();
+    expect(parseDriveFolderId(`https://evil.example/drive/folders/${ID}`)).toBeNull();
+    expect(parseDriveFolderId("https://drive.google.com/drive/folders/abc'%20or%20'1")).toBeNull();
+    expect(parseDriveFolderId('nope')).toBeNull();
   });
 });
 

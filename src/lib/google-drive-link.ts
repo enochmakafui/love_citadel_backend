@@ -8,6 +8,7 @@ const FILE_ID_PATTERN = /^[A-Za-z0-9_-]{10,128}$/;
 const FILE_PATH_PATTERN = /^\/file\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,128})(?:\/|$)/;
 const IMAGE_PATH_PATTERN = /^\/d\/([A-Za-z0-9_-]{10,128})$/;
 const FOLDER_PATH_PATTERN = /^\/drive\/(?:u\/\d+\/)?folders\//;
+const FOLDER_ID_PATH_PATTERN = /^\/drive\/(?:u\/\d+\/)?folders\/([A-Za-z0-9_-]{10,128})(?:\/|$)/;
 // Older share links keep the id in the query: /open?id=, /uc?id=, /thumbnail?id=
 const QUERY_ID_PATHS = new Set(['/open', '/uc', '/thumbnail']);
 
@@ -26,6 +27,19 @@ export function isDriveFolderLink(link: string): boolean {
   return (
     url !== null && url.hostname === 'drive.google.com' && FOLDER_PATH_PATTERN.test(url.pathname)
   );
+}
+
+/**
+ * The folder id inside a Drive folder link, or null when it is not one. The id
+ * is matched against a strict pattern because it is later put into a Google
+ * query: nothing a person types can change that query.
+ */
+export function parseDriveFolderId(link: string): string | null {
+  const url = readLink(link);
+  if (url === null || url.hostname !== 'drive.google.com') {
+    return null;
+  }
+  return FOLDER_ID_PATH_PATTERN.exec(url.pathname)?.[1] ?? null;
 }
 
 /**

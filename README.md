@@ -33,6 +33,7 @@ their first sign-in.
 | `TRUST_PROXY_HOPS`     | no       | reverse proxies in front of the API (for per-IP rate limits) |
 | `JWT_ACCESS_SECRET`    | yes      | 32+ characters                                               |
 | `FRONTEND_URL`         | yes      | where set-password links point                               |
+| `GOOGLE_DRIVE_API_KEY` | no       | read-only key; lets staff import a whole Drive folder        |
 | `LOG_LEVEL`            | no       | pino level, default `info`                                   |
 | `SEED_ADMIN_*`         | no       | used by `npm run db:seed` only                               |
 
@@ -41,53 +42,54 @@ their first sign-in.
 Every route is under `/api` except `/health`. Errors are `{ code, message, details? }`; `message`
 is written for people. Responses match the frontend's `src/types/*.ts`.
 
-| Method and path                         | Who (permission)       | Notes                                                          |
-| --------------------------------------- | ---------------------- | -------------------------------------------------------------- |
-| `GET /health`                           | anyone                 | 503 when the database is unreachable                           |
-| `POST /api/auth/login`                  | anyone                 | `{email, password}` → `{accessToken, user}`; rate-limited      |
-| `POST /api/auth/refresh`                | refresh cookie         | new token after a reload; same session, cookie rotated         |
-| `POST /api/auth/logout`                 | signed in              | ends the session at once and clears the cookie                 |
-| `GET /api/auth/me`                      | signed in              |                                                                |
-| `POST /api/auth/change-password`        | signed in              | `{currentPassword, newPassword}`; ends other sessions; limited |
-| `POST /api/auth/set-password`           | holder of a link       | `{token, password}`, once; rate-limited                        |
-| `GET /api/users`                        | `users.manage`         | Pastor, System Admin                                           |
-| `POST /api/users`                       | `users.manage`         | `{fullName, email, role, password}`; person must change it     |
-| `PATCH /api/users/:id`                  | `users.manage`         | `{role?, active?}`; not yourself                               |
-| `PUT /api/users/:id/password`           | `users.manage`         | `{password}`; signs them out; not yourself                     |
-| `GET /api/members`                      | `members.view`         | `?search&category&departmentId&page&size` → Page               |
-| `POST /api/members`                     | `members.manage`       |                                                                |
-| `PUT /api/members/:id`                  | `members.manage`       | writes one history entry per changed field                     |
-| `GET /api/members/:id/history`          | `members.view`         |                                                                |
-| `POST /api/members/:id/photo`           | `members.manage`       | 503 until cloud storage is chosen                              |
-| `POST /api/members/import`              | `members.import`       | `{rows, confirm}`: preview, then save ready rows only          |
-| `GET /api/departments`                  | `departments.view`     | Department Leaders: only the ones they lead                    |
-| `GET /api/departments/:id/members`      | `departments.view`     |                                                                |
-| `POST /api/departments`                 | `departments.manage`   |                                                                |
-| `PUT /api/departments/:id`              | `departments.manage`   | the leader must be a member of the department                  |
-| `GET /api/attendance`                   | `attendance.view`      | `?serviceName&from&to`, newest first                           |
-| `POST /api/attendance`                  | `attendance.manage`    | 409 for a second record on the same service + date             |
-| `PUT /api/attendance/:id`               | `attendance.manage`    | correction with `reason`; old figures are kept                 |
-| `GET /api/reports/dashboard`            | `dashboard.view`       | only the sections the role may see                             |
-| `GET /api/audit-logs`                   | `audit.view`           | Page, newest first                                             |
-| `GET /api/reports/attendance`           | `reports.view`         | `?from&to`; per service, aggregate only                        |
-| `GET /api/reports/members`              | `reports.view`         | by category, department, joined per month                      |
-| `GET/POST /api/events`                  | `events.manage`        | `PUT`/`DELETE /api/events/:id`; drafts stay private            |
-| `GET/POST /api/announcements`           | `announcements.manage` | `PUT`/`DELETE /:id`; internal ones never public                |
-| `GET /api/finance/categories`           | `finance.view`         |                                                                |
-| `GET /api/finance/entries`              | `finance.view`         | `?from&to&kind&categoryId&page&size` → Page                    |
-| `GET /api/finance/summary`              | `finance.view`         | income, expenses, Net Financial Movement, by category          |
-| `POST /api/finance/entries`             | `finance.record`       | append-only; no future dates                                   |
-| `POST /api/finance/entries/:id/reverse` | `finance.record`       | `{reason}`; once per entry, keeps the original                 |
-| `GET/POST /api/sermons`                 | `siteContent.manage`   | `PUT`/`DELETE /:id`; YouTube/Facebook links only               |
-| `GET/POST /api/gallery`                 | `gallery.manage`       | `GET /gallery/albums`, `PUT`/`DELETE /:id`; photo = Drive link |
-| `GET /api/prayer-requests`              | `prayerRequests.view`  | Pastor only; `?status=unread\|all`                             |
-| `PUT /api/prayer-requests/:id/read`     | `prayerRequests.view`  | logs no prayer text                                            |
-| `GET /api/public/events`                | anyone                 | `?when=upcoming\|past&limit`, published only                   |
-| `GET /api/public/announcements`         | anyone                 | public + published only                                        |
-| `GET /api/public/sermons`               | anyone                 | YouTube/Facebook links, published only                         |
-| `GET /api/public/gallery`               | anyone                 | published only                                                 |
-| `POST /api/public/prayer-requests`      | anyone                 | private; anonymous keeps no name; rate-limited                 |
-| `POST /api/public/contact`              | anyone                 | rate-limited                                                   |
+| Method and path                         | Who (permission)       | Notes                                                                              |
+| --------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------- |
+| `GET /health`                           | anyone                 | 503 when the database is unreachable                                               |
+| `POST /api/auth/login`                  | anyone                 | `{email, password}` → `{accessToken, user}`; rate-limited                          |
+| `POST /api/auth/refresh`                | refresh cookie         | new token after a reload; same session, cookie rotated                             |
+| `POST /api/auth/logout`                 | signed in              | ends the session at once and clears the cookie                                     |
+| `GET /api/auth/me`                      | signed in              |                                                                                    |
+| `POST /api/auth/change-password`        | signed in              | `{currentPassword, newPassword}`; ends other sessions; limited                     |
+| `POST /api/auth/set-password`           | holder of a link       | `{token, password}`, once; rate-limited                                            |
+| `GET /api/users`                        | `users.manage`         | Pastor, System Admin                                                               |
+| `POST /api/users`                       | `users.manage`         | `{fullName, email, role, password}`; person must change it                         |
+| `PATCH /api/users/:id`                  | `users.manage`         | `{role?, active?}`; not yourself                                                   |
+| `PUT /api/users/:id/password`           | `users.manage`         | `{password}`; signs them out; not yourself                                         |
+| `GET /api/members`                      | `members.view`         | `?search&category&departmentId&page&size` → Page                                   |
+| `POST /api/members`                     | `members.manage`       |                                                                                    |
+| `PUT /api/members/:id`                  | `members.manage`       | writes one history entry per changed field                                         |
+| `GET /api/members/:id/history`          | `members.view`         |                                                                                    |
+| `POST /api/members/:id/photo`           | `members.manage`       | 503 until cloud storage is chosen                                                  |
+| `POST /api/members/import`              | `members.import`       | `{rows, confirm}`: preview, then save ready rows only                              |
+| `GET /api/departments`                  | `departments.view`     | Department Leaders: only the ones they lead                                        |
+| `GET /api/departments/:id/members`      | `departments.view`     |                                                                                    |
+| `POST /api/departments`                 | `departments.manage`   |                                                                                    |
+| `PUT /api/departments/:id`              | `departments.manage`   | the leader must be a member of the department                                      |
+| `GET /api/attendance`                   | `attendance.view`      | `?serviceName&from&to`, newest first                                               |
+| `POST /api/attendance`                  | `attendance.manage`    | 409 for a second record on the same service + date                                 |
+| `PUT /api/attendance/:id`               | `attendance.manage`    | correction with `reason`; old figures are kept                                     |
+| `GET /api/reports/dashboard`            | `dashboard.view`       | only the sections the role may see                                                 |
+| `GET /api/audit-logs`                   | `audit.view`           | Page, newest first                                                                 |
+| `GET /api/reports/attendance`           | `reports.view`         | `?from&to`; per service, aggregate only                                            |
+| `GET /api/reports/members`              | `reports.view`         | by category, department, joined per month                                          |
+| `GET/POST /api/events`                  | `events.manage`        | `PUT`/`DELETE /api/events/:id`; drafts stay private                                |
+| `GET/POST /api/announcements`           | `announcements.manage` | `PUT`/`DELETE /:id`; internal ones never public                                    |
+| `GET /api/finance/categories`           | `finance.view`         |                                                                                    |
+| `GET /api/finance/entries`              | `finance.view`         | `?from&to&kind&categoryId&page&size` → Page                                        |
+| `GET /api/finance/summary`              | `finance.view`         | income, expenses, Net Financial Movement, by category                              |
+| `POST /api/finance/entries`             | `finance.record`       | append-only; no future dates                                                       |
+| `POST /api/finance/entries/:id/reverse` | `finance.record`       | `{reason}`; once per entry, keeps the original                                     |
+| `GET/POST /api/sermons`                 | `siteContent.manage`   | `PUT`/`DELETE /:id`; YouTube/Facebook links only                                   |
+| `GET/POST /api/gallery`                 | `gallery.manage`       | `GET /gallery/albums`, `PUT`/`DELETE /:id`; photo = Drive link                     |
+| `POST /api/gallery/import-folder`       | `gallery.manage`       | `{folderUrl, album, caption, isPublished, confirm}`; preview, then import; 10/hour |
+| `GET /api/prayer-requests`              | `prayerRequests.view`  | Pastor only; `?status=unread\|all`                                                 |
+| `PUT /api/prayer-requests/:id/read`     | `prayerRequests.view`  | logs no prayer text                                                                |
+| `GET /api/public/events`                | anyone                 | `?when=upcoming\|past&limit`, published only                                       |
+| `GET /api/public/announcements`         | anyone                 | public + published only                                                            |
+| `GET /api/public/sermons`               | anyone                 | YouTube/Facebook links, published only                                             |
+| `GET /api/public/gallery`               | anyone                 | published only                                                                     |
+| `POST /api/public/prayer-requests`      | anyone                 | private; anonymous keeps no name; rate-limited                                     |
+| `POST /api/public/contact`              | anyone                 | rate-limited                                                                       |
 
 ## Pictures and receipts (Google Drive links)
 

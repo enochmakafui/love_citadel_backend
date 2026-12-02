@@ -5,6 +5,7 @@ export const AUDIT_ENTITY_TYPES = [
   'user',
   'member',
   'member_import',
+  'gallery_import',
   'department',
   'attendance_record',
   'event',

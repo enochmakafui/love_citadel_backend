@@ -53,7 +53,7 @@ export type TestAppOptions = Partial<
   Pick<
     AppDependencies,
     'passwordSetupLinkSender' | 'currentTime' | 'authRateLimits' | 'publicFormRateLimit'
-  >
+  > & { googleDriveApiKey: string }
 >;
 
 // Every app started in the current test file, closed by closeTestApps after
@@ -90,6 +90,9 @@ export async function startTestApp(
         TRUST_PROXY_HOPS: 0,
         JWT_ACCESS_SECRET: TEST_ACCESS_TOKEN_SECRET,
         FRONTEND_URL: TEST_FRONTEND_URL,
+        ...(options.googleDriveApiKey === undefined
+          ? {}
+          : { GOOGLE_DRIVE_API_KEY: options.googleDriveApiKey }),
       },
       database,
       logger: silentLogger,
