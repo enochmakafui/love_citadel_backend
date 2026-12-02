@@ -9,6 +9,7 @@ import {
   MAXIMUM_PASSWORD_LENGTH,
   MINIMUM_PASSWORD_LENGTH,
 } from '../../lib/password.js';
+import { createRateLimiter, type RateLimit } from '../../lib/rate-limit.js';
 import { recordAuditEntry } from '../audit/audit-log.js';
 import { getAuthentication, requirePermission } from '../auth/authentication.js';
 import { toStaffUserSummary } from '../auth/staff-user.js';
@@ -42,6 +43,9 @@ const changeUserBodySchema = z
     message: 'Send a role or an active status to change.',
   });
 
+// Each one hashes a password (deliberately slow), so a stolen admin token cannot be used to hammer the server.
+const PASSWORD_WRITE_LIMIT: RateLimit = { limit: 30, windowMilliseconds: 15 * 60 * 1000 };
+
 const userParamsSchema = z.object({ id: z.uuid() });
 
 type UsersRouterDependencies = {
@@ -61,13 +65,17 @@ export function createUsersRouter(dependencies: UsersRouterDependencies): Router
   const { database, authenticate, currentTime } = dependencies;
   const router = Router();
   const canManageUsers = [authenticate, requirePermission('users.manage')];
+  const passwordWriteLimiter = createRateLimiter(
+    PASSWORD_WRITE_LIMIT,
+    'Too many attempts. Please wait a few minutes.',
+  );
 
   router.get('/users', ...canManageUsers, async (_request, response) => {
     const users = await database.user.findMany({ orderBy: { fullName: 'asc' } });
     response.json(users.map(toStaffUserSummary));
   });
 
-  router.post('/users', ...canManageUsers, async (request, response) => {
+  router.post('/users', passwordWriteLimiter, ...canManageUsers, async (request, response) => {
     const actorId = getAuthentication(request).userId;
     const { password, ...profile } = parseRequestInput(createUserBodySchema, request.body);
     const passwordHash = await hashPassword(password);
@@ -148,39 +156,44 @@ export function createUsersRouter(dependencies: UsersRouterDependencies): Router
   });
 
   // Without email there is no "forgot password": the admin types a new one.
-  router.put('/users/:id/password', ...canManageUsers, async (request, response) => {
-    const actorId = getAuthentication(request).userId;
-    const params = parseRequestInput(userParamsSchema, request.params);
-    const body = parseRequestInput(resetPasswordBodySchema, request.body);
+  router.put(
+    '/users/:id/password',
+    passwordWriteLimiter,
+    ...canManageUsers,
+    async (request, response) => {
+      const actorId = getAuthentication(request).userId;
+      const params = parseRequestInput(userParamsSchema, request.params);
+      const body = parseRequestInput(resetPasswordBodySchema, request.body);
 
-    if (params.id === actorId) {
-      throw new AppError('forbidden', 'Use Change password to change your own password.');
-    }
-    const passwordHash = await hashPassword(body.password);
-
-    await database.$transaction(async (transaction) => {
-      const existing = await transaction.user.findUnique({ where: { id: params.id } });
-      if (existing === null) {
-        throw new AppError('not_found', 'No staff account with that id.');
+      if (params.id === actorId) {
+        throw new AppError('forbidden', 'Use Change password to change your own password.');
       }
-      await transaction.user.update({
-        where: { id: params.id },
-        data: { passwordHash, mustChangePassword: true },
+      const passwordHash = await hashPassword(body.password);
+
+      await database.$transaction(async (transaction) => {
+        const existing = await transaction.user.findUnique({ where: { id: params.id } });
+        if (existing === null) {
+          throw new AppError('not_found', 'No staff account with that id.');
+        }
+        await transaction.user.update({
+          where: { id: params.id },
+          data: { passwordHash, mustChangePassword: true },
+        });
+        await transaction.session.updateMany({
+          where: { userId: params.id, revokedAt: null },
+          data: { revokedAt: currentTime() },
+        });
+        await recordAuditEntry(transaction, {
+          actorId,
+          action: AuditAction.PASSWORD_RESET_BY_ADMIN,
+          entityType: 'user',
+          entityId: params.id,
+          details: {},
+        });
       });
-      await transaction.session.updateMany({
-        where: { userId: params.id, revokedAt: null },
-        data: { revokedAt: currentTime() },
-      });
-      await recordAuditEntry(transaction, {
-        actorId,
-        action: AuditAction.PASSWORD_RESET_BY_ADMIN,
-        entityType: 'user',
-        entityId: params.id,
-        details: {},
-      });
-    });
-    response.status(204).end();
-  });
+      response.status(204).end();
+    },
+  );
 
   return router;
 }

@@ -10,6 +10,8 @@ const REDACTED_PATHS = [
   'res.headers["set-cookie"]',
   '*.password',
   '*.passwordHash',
+  '*.currentPassword',
+  '*.newPassword',
   '*.accessToken',
   '*.token',
   '*.request',
