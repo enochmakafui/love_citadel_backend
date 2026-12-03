@@ -121,6 +121,8 @@ enum AuditAction {
   PASSWORD_RESET_REQUESTED
   TESTIMONY_PUBLISHED
   TESTIMONY_HIDDEN
+  CHECK_IN_OPENED
+  CHECK_IN_CLOSED
   PRAYER_REQUEST_MARKED_READ
 
   @@map("audit_action")
@@ -162,6 +164,7 @@ model User {
   memberHistoryEntries  MemberHistoryEntry[]
   attendanceRecords     AttendanceRecord[]
   attendanceCorrections AttendanceCorrection[]
+  openedCheckInSessions CheckInSession[]
   financeEntries        FinanceEntry[]
   events                Event[]
   announcements         Announcement[]
@@ -350,6 +353,43 @@ model AttendanceCorrection {
 
   @@index([attendanceRecordId])
   @@map("attendance_corrections")
+  @@schema("app")
+}
+
+// ---------------------------------------------------------------------------
+// QR check-in. The printed code never changes: staff open a session for a
+// service, and while it is open people who scan the code can check in. The
+// head count in AttendanceRecord stays the official figure.
+model CheckInSession {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  serviceName String    @map("service_name")
+  serviceDate DateTime  @map("service_date") @db.Date
+  closesAt    DateTime  @map("closes_at") @db.Timestamptz(3)
+  closedAt    DateTime? @map("closed_at") @db.Timestamptz(3)
+  openedById  String    @map("opened_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  openedBy User      @relation(fields: [openedById], references: [id])
+  checkIns CheckIn[]
+
+  @@unique([serviceName, serviceDate])
+  @@map("check_in_sessions")
+  @@schema("app")
+}
+
+model CheckIn {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  sessionId          String   @map("session_id") @db.Uuid
+  name               String
+  // Stored +233...; one check-in per phone per session.
+  phone              String
+  isFirstTimeVisitor Boolean  @map("is_first_time_visitor")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session CheckInSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, phone])
+  @@map("check_ins")
   @@schema("app")
 }
 

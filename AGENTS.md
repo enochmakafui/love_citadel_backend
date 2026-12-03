@@ -53,6 +53,9 @@ npm run db:migrate -- --name <change>   # after editing prisma/schema.prisma
   entry. "Net Financial Movement" is never called a bank balance.
 - **Attendance is aggregate only**: first-time visitors are part of the total, one record per
   service and date, corrections keep the old figures with a reason.
+- **QR check-ins are the one per-person attendance data** (decided 2026-12-03): name and phone,
+  readable only with `attendance.view`, never logged, never revealed by a public route. They do not
+  write the attendance record; staff enter that head count as before.
 - **Public endpoints return published content only** and take no parameter that widens visibility.
 - **Prayer requests are private.** Never log their text.
 - Phone numbers are stored `+233...` (`lib/ghana-phone.ts`). Dates are Africa/Accra

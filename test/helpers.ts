@@ -52,7 +52,11 @@ export function createRecordingLinkSender() {
 export type TestAppOptions = Partial<
   Pick<
     AppDependencies,
-    'passwordSetupLinkSender' | 'currentTime' | 'authRateLimits' | 'publicFormRateLimit'
+    | 'passwordSetupLinkSender'
+    | 'currentTime'
+    | 'authRateLimits'
+    | 'publicFormRateLimit'
+    | 'checkInRateLimit'
   >
 >;
 
@@ -100,6 +104,9 @@ export async function startTestApp(
       ...(options.publicFormRateLimit === undefined
         ? {}
         : { publicFormRateLimit: options.publicFormRateLimit }),
+      ...(options.checkInRateLimit === undefined
+        ? {}
+        : { checkInRateLimit: options.checkInRateLimit }),
     }),
   );
 }

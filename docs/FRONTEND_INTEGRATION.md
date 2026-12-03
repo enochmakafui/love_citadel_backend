@@ -338,6 +338,54 @@ next sign-in. Signed-in staff can also change their own password at any time.
 - [ ] The admin resets the password, the badge disappears, and the person must choose a new password at sign-in.
 - [ ] Signed-in staff can change their own password from the account menu.
 
+## 0.5 Frontend task: QR code attendance check-in (do this sixth)
+
+One QR code is printed once and put up in the church. It always points to
+`<frontend>/check-in`. The Secretary **opens** check-in for a service; while it is open, anyone
+who scans the code enters name, phone and "first time here?". Routes and shapes:
+[QR check-in endpoints](#qr-check-in-attendanceview--attendancemanage).
+
+### Files to add or change
+
+1. **`src/types/checkIn.ts`** (new): the types in the endpoints section.
+2. **`src/services/apiCheckIn.ts`** (new): `getCheckInStatus()`, `checkIn(input)` (public);
+   `getCheckInQr` (a blob), `listCheckInSessions`, `openCheckIn`, `closeCheckIn(id)`, `listCheckIns(id)` (staff).
+3. **New public route `/check-in`** (no sign-in, phone-sized first). It must work on a direct
+   visit: the `vercel.json` rewrite to `index.html` already covers that.
+   - On load call `GET /api/public/check-in`. If `open` is `false`: "Check-in is not open right
+     now. Please ask an usher."
+   - If open: show the service name and date, **Full name**, **Phone number**
+     (`inputmode="tel"`) and a **This is my first time** checkbox. Large submit button.
+   - On `201`: "Thank you, you are checked in." Checking in twice shows the same message.
+     Offer "Check in another person" (families share a phone, but each needs their own number).
+   - A short line under the form: "Your name and number are seen only by the church secretary and
+     pastor."
+   - Show the API `message` on `400` (bad phone), `409` (closed) and `429`.
+4. **Dashboard, Attendance page: a "QR check-in" panel**
+   - **Open check-in** (service name; optional length, default 4 hours). **Close** while open.
+     `409` on open means another service is still open: show the message.
+   - While open, show the live total and first-time count (refetch every 15 seconds) and the list
+     of names with phones.
+   - **Record attendance** button: opens the existing attendance form with service name, date,
+     total and first-time visitors filled in from the session. The Secretary adjusts the total
+     for people who did not scan (children, no phone) and saves as usual.
+5. **QR code for printing:** add a **Print QR code** button. Fetch `GET /api/check-in-qr` with the
+   Bearer token (it returns an SVG; an `<img src>` alone cannot send the token), turn the blob into
+   an object URL and show it large under the heading "Scan to mark your attendance" in a
+   print-friendly view. No QR library is needed in the frontend. Pastor and Secretary only.
+
+The printed code stays valid as long as the website address does. **If the domain changes, print
+a new one.**
+
+### Checklist
+
+- [ ] Scanning the printed code on a phone opens `/check-in`.
+- [ ] Closed: the "not open" message. Open: the form with the service name.
+- [ ] A check-in appears in the dashboard within 15 seconds; the same number twice counts once.
+- [ ] A wrong phone number shows the API message.
+- [ ] **Record attendance** pre-fills the existing form.
+- [ ] Treasurer, Media Head and others never see names or phones.
+
 ## 1. Read this first: production notes
 
 These come from how the API is deployed, and they decide whether sign-in survives a page reload.
@@ -795,6 +843,40 @@ type Department = {
 ```
 
 A duplicate name is `409`. There is no delete: set `active: false`.
+
+### QR check-in (`attendance.view` / `attendance.manage`)
+
+| Route                                      | Permission          | Notes                                                                                                                                                                     |
+| ------------------------------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/public/check-in`                 | none                | `{ open, serviceName, date }` (the last two `null` when closed)                                                                                                           |
+| `POST /api/public/check-in`                | none                | `{ name, phone, firstTimeVisitor }` → `201 { received, serviceName }`; `409` when closed. 600 / 15 min per IP                                                             |
+| `GET /api/check-in-qr`                     | `attendance.view`   | the printable QR code, `image/svg+xml`                                                                                                                                    |
+| `GET /api/check-in-sessions`               | `attendance.view`   | `page`, `size` → `Page<CheckInSession>` **plus `checkInUrl`**                                                                                                             |
+| `POST /api/check-in-sessions`              | `attendance.manage` | `{ serviceName, durationMinutes? }` (15–720, default 240), today in Accra → `201` session plus `checkInUrl`. `409` if one is already open. Reopens the same service today |
+| `PUT /api/check-in-sessions/:id/close`     | `attendance.manage` | returns the session; safe to repeat                                                                                                                                       |
+| `GET /api/check-in-sessions/:id/check-ins` | `attendance.view`   | `page`, `size` → `Page<CheckIn>`, in arrival order                                                                                                                        |
+
+```ts
+type CheckInSession = {
+  id: string;
+  serviceName: string;
+  date: string; // YYYY-MM-DD
+  isOpen: boolean;
+  closesAt: string;
+  total: number;
+  firstTimeVisitors: number;
+};
+type CheckIn = {
+  id: string;
+  name: string;
+  phone: string;
+  firstTimeVisitor: boolean;
+  checkedInAt: string;
+};
+```
+
+Check-ins never create or change an attendance record; that is still entered by hand. Do not put
+names or phone numbers in analytics, error reports or `console.log`.
 
 ### Attendance (head counts only)
 

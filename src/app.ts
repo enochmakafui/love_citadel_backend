@@ -15,10 +15,15 @@ import {
   type AuthRateLimits,
 } from './modules/auth/auth.routes.js';
 import {
+  DEFAULT_CHECK_IN_RATE_LIMIT,
+  type CheckInRateLimit,
+} from './modules/check-in/check-in-rate-limit.js';
+import {
   createAuthenticate,
   createAuthenticateAllowingPasswordChange,
 } from './modules/auth/authentication.js';
 import type { PasswordSetupLinkSender } from './modules/auth/password-setup.js';
+import { createCheckInRouter } from './modules/check-in/check-in.routes.js';
 import { createDepartmentsRouter } from './modules/departments/departments.routes.js';
 import { createEventsRouter } from './modules/events/events.routes.js';
 import { createFinanceRouter } from './modules/finance/finance.routes.js';
@@ -55,6 +60,7 @@ export type AppDependencies = {
   currentTime?: () => Date;
   authRateLimits?: AuthRateLimits;
   publicFormRateLimit?: PublicFormRateLimit;
+  checkInRateLimit?: CheckInRateLimit;
 };
 
 /** Builds the Express app without listening, so tests can drive it with supertest. */
@@ -112,6 +118,15 @@ export function createApp(dependencies: AppDependencies): Express {
   api.use(createMembersRouter({ database, authenticate }));
   api.use(createDepartmentsRouter({ database, authenticate }));
   api.use(createAttendanceRouter({ database, authenticate, currentTime }));
+  api.use(
+    createCheckInRouter({
+      database,
+      authenticate,
+      currentTime,
+      frontendUrl: environment.FRONTEND_URL,
+      publicRateLimit: dependencies.checkInRateLimit ?? DEFAULT_CHECK_IN_RATE_LIMIT,
+    }),
+  );
   api.use(createDashboardRouter({ database, authenticate, currentTime }));
   api.use(createReportsRouter({ database, authenticate, currentTime }));
   api.use(createAuditLogsRouter({ database, authenticate }));
