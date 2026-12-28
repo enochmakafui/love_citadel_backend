@@ -65,5 +65,9 @@
     "prisma": true,
     "@prisma/engines": true,
     "fsevents": false
+  },
+  "overrides": {
+    "mysql2": "^3.25.0",
+    "effect": "^3.22.1"
   }
 }
