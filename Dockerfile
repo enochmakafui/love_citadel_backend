@@ -7,7 +7,7 @@
 
 # Pinned by digest so a re-pushed tag cannot change what we build on.
 # Dependabot proposes new digests, subject to its 7-day cooldown.
-FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS base
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS base
 WORKDIR /app
 
 # Full install, including dev dependencies: TypeScript and the Prisma CLI are
