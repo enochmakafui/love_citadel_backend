@@ -1,0 +1,59 @@
+version: 2
+
+# Supply-chain cooldown: Dependabot only proposes versions that have been
+# public for at least this long, matching min-release-age in .npmrc. Most
+# compromised releases are caught and pulled within days. Security updates
+# (Dependabot alerts) are not delayed by cooldown. Mirrors
+# Best_Teach_Backend's dependabot.yml.
+
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: main
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    groups:
+      # Prisma's packages must move in lockstep or generate/runtime mismatch.
+      prisma:
+        patterns: ['prisma', '@prisma/*']
+      lint-and-format:
+        patterns: ['eslint', '@eslint/*', 'typescript-eslint', 'prettier']
+      types:
+        patterns: ['@types/*']
+      minor-and-patch:
+        update-types: [minor, patch]
+        exclude-patterns: ['prisma', '@prisma/*']
+    ignore:
+      # Pinned to the Node major in .nvmrc.
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: main
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ['*']
+
+  - package-ecosystem: docker
+    directory: /
+    target-branch: main
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    ignore:
+      # Pinned to the Node major in .nvmrc.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
